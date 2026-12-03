@@ -3,7 +3,7 @@ import { introDelay } from '@/lib/motion';
 import ArchitectureFigures from './ArchitectureFigures';
 import FeatureBlock from './FeatureBlock';
 import FeatureGrid from './FeatureGrid';
-import { AnswerMock, MapMock, PaletteMock, SourcesMock } from './FeatureMocks';
+import { AnswerMock, MapMock, SourcesMock } from './FeatureMocks';
 import MarketingFooter from './MarketingFooter';
 import MarketingNav from './MarketingNav';
 import PipelineDiagram from './PipelineDiagram';
@@ -13,7 +13,7 @@ import SourceMapDiagram from './SourceMapDiagram';
 import SourceTypesRow from './SourceTypesRow';
 
 /** A page-width column for one part of the page; its scene is the landscape behind it. */
-function Band({ id, scene, className, children }: { id?: string; scene: SceneId; className?: string; children: ReactNode }) {
+function Band({ id, scene, className, children }: Readonly<{ id?: string; scene: SceneId; className?: string; children: ReactNode }>) {
   return (
     <div id={id} data-scene={scene} className={className}>
       <div className="mx-auto w-full max-w-[1120px]">{children}</div>
@@ -25,7 +25,7 @@ function Band({ id, scene, className, children }: { id?: string; scene: SceneId;
  * The product page for visitors: the hero, how Dusk works, its features, then a closing call to action. The
  * header floats over it, and the landscape behind changes with the part of the page in view.
  */
-export default function MarketingPage({ onStart }: { onStart: () => void }) {
+export default function MarketingPage({ onStart }: Readonly<{ onStart: () => void }>) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scene, setScene] = useState<SceneId>('meadow');
 
@@ -117,13 +117,6 @@ export default function MarketingPage({ onStart }: { onStart: () => void }) {
               body="Ask in plain words. Every answer is cited sentence by sentence, and any citation opens the exact passage it came from."
               visualLabel="A copilot answer with numbered citations, one opened to show its source passage"
               visual={<AnswerMock />}
-            />
-            <FeatureBlock
-              label="4.0 Sessions"
-              title={<>Every session,<br />one keystroke</>}
-              body="Each line of research keeps its own sources and memory. Press ⌘K to search them all and pick up where you left off."
-              visualLabel="The sessions palette, searching past sessions for “attention”"
-              visual={<PaletteMock />}
             />
             <FeatureGrid />
           </div>

@@ -18,7 +18,7 @@ const PopoverContent = React.forwardRef<
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        'z-50 w-72 rounded-4xl glass-strong p-4 text-slate-900 dark:text-[#F4F4F5] shadow-[0_16px_48px_rgba(0,0,0,0.12)] dark:shadow-[0_16px_48px_rgba(0,0,0,0.85)] outline-none',
+        'z-50 w-72 rounded-4xl glass-strong p-4 text-[#F4F4F5] shadow-[0_16px_48px_rgba(0,0,0,0.85)] outline-none',
         'ui-overlay origin-(--radix-popover-content-transform-origin)',
         className
       )}

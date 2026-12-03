@@ -1,5 +1,4 @@
 import { Check, Loader2, RotateCw, X } from 'lucide-react';
-import { useTheme } from '@/features/theme';
 import { cn } from '@/lib/utils';
 import { KIND_ICON } from '../canvas/addSourceOptions';
 import { kindColor } from '../sourceMeta';
@@ -14,10 +13,22 @@ interface IngestStatusProps {
   onDismiss: (tempId: string) => void;
 }
 
+function statusTextClass(status: PendingSource['status']): string {
+  if (status === 'failed') return 'text-[var(--ws-danger)]';
+  if (status === 'ingesting') return 'text-[var(--ws-ingest)]';
+  return 'text-[var(--ws-ink-faint)]';
+}
+
+function statusTextLabel(item: PendingSource): string {
+  if (item.status === 'ingesting') return PHASE_COPY[item.phase ?? 'reading'];
+  if (item.status === 'failed') return item.error || "Couldn't add this source";
+  const count = item.chunkCount ?? 1;
+  const noun = count === 1 ? 'passage' : 'passages';
+  return `Ready, ${count} ${noun} indexed`;
+}
+
 /** Sources being added, from the globe or anywhere else, as they're read, indexed, and ready or failed. */
-export default function IngestStatus({ items, onRetry, onDismiss }: IngestStatusProps) {
-  const { theme } = useTheme();
-  const isLight = theme === 'light';
+export default function IngestStatus({ items, onRetry, onDismiss }: Readonly<IngestStatusProps>) {
   const shown = items.slice(0, MAX_ROWS);
   const more = items.length - shown.length;
 
@@ -30,23 +41,16 @@ export default function IngestStatus({ items, onRetry, onDismiss }: IngestStatus
           const failed = item.status === 'failed';
           return (
             <li key={item.tempId} className="relative flex items-center gap-2.5 overflow-hidden rounded-lg py-1.5 pl-2 pr-1">
-              <Icon size={15} className="shrink-0" style={{ color: kindColor(item.kind, isLight) }} aria-hidden />
+              <Icon size={15} className="shrink-0" style={{ color: kindColor(item.kind) }} aria-hidden />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[12.5px] font-medium" title={item.title}>{item.title}</p>
                 <p
-                  className={cn(
-                    'flex items-center gap-1 truncate text-[11.5px]',
-                    failed ? 'text-[var(--ws-danger)]' : ingesting ? 'text-[var(--ws-ingest)]' : 'text-[var(--ws-ink-faint)]'
-                  )}
+                  className={cn('flex items-center gap-1 truncate text-[11.5px]', statusTextClass(item.status))}
                   title={failed ? item.error : undefined}
                 >
                   {ingesting && <Loader2 size={11} className="shrink-0 animate-spin" aria-hidden />}
                   {item.status === 'ready' && <Check size={11} className="shrink-0 text-[var(--ws-accent-ink)]" aria-hidden />}
-                  {ingesting
-                    ? PHASE_COPY[item.phase ?? 'reading']
-                    : failed
-                      ? item.error || "Couldn't add this source"
-                      : `Ready, ${item.chunkCount ?? 1} ${item.chunkCount === 1 ? 'passage' : 'passages'} indexed`}
+                  {statusTextLabel(item)}
                 </p>
               </div>
               {failed && (

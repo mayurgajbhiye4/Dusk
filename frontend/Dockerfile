@@ -2,10 +2,16 @@ FROM node:20-slim
 
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
+RUN chown node:node /app
+
+USER node
+
+COPY --chown=node:node package.json package-lock.json ./
 RUN npm install
 
-COPY . .
+COPY --chown=node:node index.html tsconfig.json vite.config.ts ./
+COPY --chown=node:node public ./public
+COPY --chown=node:node src ./src
 
 EXPOSE 5173
 

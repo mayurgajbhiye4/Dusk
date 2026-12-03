@@ -4,11 +4,13 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, false
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDMixin
+
+CASCADE_DELETE_ORPHAN = "all, delete-orphan"
 
 
 class SessionStatus(str, enum.Enum):
@@ -48,18 +50,23 @@ class ResearchSession(Base, UUIDMixin, TimestampMixin):
 
     session_summary: Mapped[str | None] = mapped_column(String, nullable=True)
     memory_summary: Mapped[str | None] = mapped_column(String, nullable=True)
+    is_pinned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     # Relationships
     user = relationship("User", back_populates="research_sessions")
     session_sources = relationship(
-        "SessionSource", back_populates="session", cascade="all, delete-orphan"
+        "SessionSource", back_populates="session", cascade=CASCADE_DELETE_ORPHAN
     )
     chat_messages = relationship(
-        "ChatMessage", back_populates="session", cascade="all, delete-orphan"
+        "ChatMessage", back_populates="session", cascade=CASCADE_DELETE_ORPHAN
     )
-    memories = relationship("SessionMemory", back_populates="session", cascade="all, delete-orphan")
+    memories = relationship(
+        "SessionMemory", back_populates="session", cascade=CASCADE_DELETE_ORPHAN
+    )
 
     def __repr__(self) -> str:
         return f"<ResearchSession {self.id}>"

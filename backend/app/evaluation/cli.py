@@ -136,6 +136,20 @@ async def _library_documents(db, user_uuid: uuid.UUID, max_sources: int):
     return docs
 
 
+def _write_testset_files(out: Path, df) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as f:
+        for row in df.to_dict(orient="records"):
+            record = {
+                "question": row.get("user_input"),
+                "reference": row.get("reference"),
+                "reference_contexts": list(row.get("reference_contexts") or []),
+                "synthesizer": row.get("synthesizer_name"),
+            }
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    df.to_csv(out.with_suffix(".csv"), index=False)
+
+
 async def cmd_generate_testset(args) -> None:
     from ragas.testset.synthesizers.single_hop.specific import SingleHopSpecificQuerySynthesizer
 
@@ -170,17 +184,7 @@ async def cmd_generate_testset(args) -> None:
             "Every sample failed to generate. Check GEMINI_API_KEY / quota, or try --single-hop."
         )
     out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8") as f:
-        for row in df.to_dict(orient="records"):
-            record = {
-                "question": row.get("user_input"),
-                "reference": row.get("reference"),
-                "reference_contexts": list(row.get("reference_contexts") or []),
-                "synthesizer": row.get("synthesizer_name"),
-            }
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-    df.to_csv(out.with_suffix(".csv"), index=False)
+    await asyncio.to_thread(_write_testset_files, out, df)
     skipped = args.size - len(df)
     print(f"Wrote {len(df)} samples to {out} (and {out.with_suffix('.csv')} for review)")
     if skipped > 0:
@@ -191,7 +195,7 @@ async def cmd_generate_testset(args) -> None:
 # ── run ─────────────────────────────────────────────────────────────────────
 
 
-async def _answer(question: str, user_uuid: uuid.UUID, force_web: bool) -> dict:
+async def _answer(question: str, user_uuid: uuid.UUID) -> dict:
     """Run the real research agent for one question, the way chat does, with a throwaway session."""
     from langchain_core.messages import HumanMessage
 
@@ -205,7 +209,6 @@ async def _answer(question: str, user_uuid: uuid.UUID, force_web: bool) -> dict:
         "messages": [HumanMessage(content=question)],
         "question": question,
         "source_ids": [],
-        "needs_web_search": force_web,
     }
     started = time.perf_counter()
     async with async_session_factory() as db:
@@ -238,7 +241,7 @@ async def cmd_run(args) -> None:
         async with semaphore:
             record = {"index": i, **row}
             try:
-                record.update(await _answer(row["question"], user_uuid, args.web))
+                record.update(await _answer(row["question"], user_uuid))
                 result = await score_sample(
                     EvalSample(
                         question=row["question"],
@@ -332,6 +335,45 @@ def _write_results_csv(path: Path, records: list[dict]) -> None:
 # ── report ──────────────────────────────────────────────────────────────────
 
 
+def _eval_row(evaluation) -> dict:
+    return {
+        "faithfulness": evaluation.faithfulness,
+        "answer_relevancy": evaluation.answer_relevancy,
+        "context_precision": evaluation.context_precision,
+    }
+
+
+def _fmt_metric_mean(day_summary: dict, name: str) -> str:
+    mean = day_summary.get(name, {}).get("mean")
+    return f"{mean:>8.2f}" if mean is not None else f"{'-':>8}"
+
+
+def _print_daily_trend(evals: list) -> None:
+    """Daily trend, to spot a regression after a deploy or prompt change."""
+    print(f"\n{'day':<12}{'n':>5}{'faith':>8}{'relev':>8}{'prec':>8}")
+    by_day: dict[str, list] = {}
+    for e in evals:
+        by_day.setdefault(e.created_at.date().isoformat(), []).append(e)
+    for day, items in by_day.items():
+        day_summary = summarize([_eval_row(e) for e in items])
+        print(
+            f"{day:<12}{len(items):>5}"
+            f"{_fmt_metric_mean(day_summary, 'faithfulness')}"
+            f"{_fmt_metric_mean(day_summary, 'answer_relevancy')}"
+            f"{_fmt_metric_mean(day_summary, 'context_precision')}"
+        )
+
+
+def _print_worst_answers(worst: list, messages: dict) -> None:
+    print("\nLeast faithful answers (read these first):")
+    for e in worst:
+        msg = messages.get(e.message_id)
+        preview = (msg.content if msg else "").replace("\n", " ")[:100]
+        print(
+            f"  {e.faithfulness:.2f}  session {e.session_id}  message {e.message_id}\n        {preview}"
+        )
+
+
 async def cmd_report(args) -> None:
     from app.db.models.answer_evaluation import AnswerEvaluation
     from app.db.models.chat_message import ChatMessage
@@ -358,15 +400,7 @@ async def cmd_report(args) -> None:
                 )
             return
 
-        rows = [
-            {
-                "faithfulness": e.faithfulness,
-                "answer_relevancy": e.answer_relevancy,
-                "context_precision": e.context_precision,
-            }
-            for e in evals
-        ]
-        summary = summarize(rows)
+        summary = summarize([_eval_row(e) for e in evals])
         print(f"Online RAGAS scores, last {args.days} days: {len(evals)} answers evaluated\n")
         _print_summary(summary)
 
@@ -374,36 +408,12 @@ async def cmd_report(args) -> None:
         no_context = sum(1 for e in evals if e.context_count == 0)
         print(f"\nAnswers with a metric error: {errored}   answered with no sources: {no_context}")
 
-        # Daily trend, to spot a regression after a deploy or prompt change
-        print(f"\n{'day':<12}{'n':>5}{'faith':>8}{'relev':>8}{'prec':>8}")
-        by_day: dict[str, list] = {}
-        for e in evals:
-            by_day.setdefault(e.created_at.date().isoformat(), []).append(e)
-        for day, items in by_day.items():
-            day_summary = summarize(
-                [
-                    {
-                        "faithfulness": e.faithfulness,
-                        "answer_relevancy": e.answer_relevancy,
-                        "context_precision": e.context_precision,
-                    }
-                    for e in items
-                ]
-            )
-
-            def fmt(name: str, s: dict = day_summary) -> str:
-                mean = s.get(name, {}).get("mean")
-                return f"{mean:>8.2f}" if mean is not None else f"{'-':>8}"
-
-            print(
-                f"{day:<12}{len(items):>5}{fmt('faithfulness')}{fmt('answer_relevancy')}{fmt('context_precision')}"
-            )
+        _print_daily_trend(evals)
 
         # The least faithful answers are the ones to read first (likely hallucinations)
         worst = sorted(
             (e for e in evals if e.faithfulness is not None), key=lambda e: e.faithfulness
-        )
-        worst = worst[: args.worst]
+        )[: args.worst]
         if worst:
             messages = {
                 m.id: m
@@ -413,13 +423,7 @@ async def cmd_report(args) -> None:
                     )
                 ).scalars()
             }
-            print("\nLeast faithful answers (read these first):")
-            for e in worst:
-                msg = messages.get(e.message_id)
-                preview = (msg.content if msg else "").replace("\n", " ")[:100]
-                print(
-                    f"  {e.faithfulness:.2f}  session {e.session_id}  message {e.message_id}\n        {preview}"
-                )
+            _print_worst_answers(worst, messages)
 
     alerts = find_alerts(summary)
     for alert in alerts:
@@ -465,7 +469,6 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--limit", type=int, default=0, help="Only the first N questions")
     run.add_argument("--concurrency", type=int, default=2, help="Questions in flight at once")
     run.add_argument("--metrics", help=f"Comma-separated subset of {','.join(OFFLINE_METRICS)}")
-    run.add_argument("--web", action="store_true", help="Let every question search the web too")
     run.add_argument("--baseline", help="summary.json of an earlier run, to show the change")
     run.add_argument(
         "--fail-on-alert", action="store_true", help="Exit 1 when a metric is below its floor"

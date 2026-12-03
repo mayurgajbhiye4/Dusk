@@ -23,7 +23,12 @@ interface EntityNavigatorProps {
  * Every entity on the map as a searchable list, grouped by type. Picking one selects it, and the map flies to it;
  * the arrow keys walk the list from the search box and light each row's neighbourhood on the map as they go.
  */
-export default function EntityNavigator({ nodes, markOf, selectedId, onHover, onSelect, bare = false, className }: EntityNavigatorProps) {
+function nextEntityIndex(activeIndex: number, step: number, length: number): number {
+  if (activeIndex < 0) return step > 0 ? 0 : length - 1;
+  return (activeIndex + step + length) % length;
+}
+
+export default function EntityNavigator({ nodes, markOf, selectedId, onHover, onSelect, bare = false, className }: Readonly<EntityNavigatorProps>) {
   const listId = useId();
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<Set<string> | null>(null);
@@ -69,7 +74,7 @@ export default function EntityNavigator({ nodes, markOf, selectedId, onHover, on
       e.preventDefault();
       if (flat.length === 0) return;
       const step = e.key === 'ArrowDown' ? 1 : -1;
-      activate(activeIndex < 0 ? (step > 0 ? 0 : flat.length - 1) : (activeIndex + step + flat.length) % flat.length);
+      activate(nextEntityIndex(activeIndex, step, flat.length));
     } else if (e.key === 'Enter') {
       const n = flat[activeIndex] ?? flat[0];
       if (n) {
@@ -129,7 +134,7 @@ export default function EntityNavigator({ nodes, markOf, selectedId, onHover, on
       </div>
 
       {allGroups.length > 1 && (
-        <div role="group" aria-label="Filter by type" className="mt-2 flex shrink-0 flex-wrap gap-1">
+        <fieldset aria-label="Filter by type" className="mt-2 flex shrink-0 flex-wrap gap-1 border-0 p-0 m-0">
           {allGroups.map((g) => {
             const mark = markOf(g.nodes[0]!);
             const on = Boolean(types?.has(g.label));
@@ -152,12 +157,13 @@ export default function EntityNavigator({ nodes, markOf, selectedId, onHover, on
               </button>
             );
           })}
-        </div>
+        </fieldset>
       )}
 
       <div
         id={listId}
         role="listbox"
+        tabIndex={-1}
         aria-label="Entities on the map"
         onMouseLeave={() => onHover(null)}
         className="sidebar-scroll mt-2 min-h-0 flex-1 overflow-y-auto pr-0.5"
@@ -177,11 +183,18 @@ export default function EntityNavigator({ nodes, markOf, selectedId, onHover, on
                   key={n.id}
                   id={optionId(i)}
                   role="option"
+                  tabIndex={-1}
                   aria-selected={selected}
                   title={n.description ?? n.label}
                   onMouseEnter={() => onHover(n.id)}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => pick(n)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      pick(n);
+                    }
+                  }}
                   className={cn(
                     'flex h-7 items-center gap-2 rounded-md px-2 text-[12.5px] cursor-pointer',
                     selected ? 'bg-[var(--ws-accent-wash)] font-semibold text-[var(--ws-ink)]' : 'text-[var(--ws-ink)] hover:bg-[var(--ws-card-hover)]',

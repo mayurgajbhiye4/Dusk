@@ -4,7 +4,7 @@ import { apiClient } from './client';
 export const CitationSchema = z.object({
   id: z.string().optional(),
   citation_index: z.number(),
-  // Null for web results and knowledge-graph evidence
+  // Null for knowledge-graph evidence
   source_id: z.string().nullable().optional(),
   locator: z.any().optional(),
   source_title: z.string().optional(),
@@ -15,7 +15,7 @@ export const CitationSchema = z.object({
 export const ResearchTraceSchema = z.object({
   searches: z.array(
     z.object({
-      source: z.string(), // 'library' (RAG + knowledge graph) | 'web'
+      source: z.string(), // 'library' (RAG + knowledge graph)
       query: z.string(),
       found: z.number().optional(),
     })

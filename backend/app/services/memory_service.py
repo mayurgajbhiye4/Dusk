@@ -1,6 +1,7 @@
-"""Session Memory service for extracting, embedding, and persisting long-term chat memory."""
+"""Session Memory service for embedding and persisting long-term chat memory."""
 
 import contextlib
+import re
 import uuid
 from typing import Any
 
@@ -13,6 +14,69 @@ from app.services.embedding_service import EmbeddingUnavailable, generate_embedd
 
 logger = get_logger(__name__)
 
+_CITATION_RE = re.compile(r"\s*\[\d+\]")
+_MAX_QUERY_CHARS = 120
+_MAX_ANSWER_CHARS = 240
+_MIN_PERSIST_QUERY_CHARS = 12
+_MIN_PERSIST_ANSWER_CHARS = 40
+_TRIVIAL_QUERIES = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "thanks",
+        "thank you",
+        "thx",
+        "ty",
+        "ok",
+        "okay",
+        "cool",
+        "great",
+        "nice",
+        "got it",
+        "sure",
+        "yes",
+        "no",
+        "yep",
+        "nope",
+        "bye",
+        "goodbye",
+        "good morning",
+        "good afternoon",
+        "good evening",
+        "continue",
+        "more",
+        "test",
+    }
+)
+
+
+def _is_worth_persisting(user_query: str, assistant_response: str) -> bool:
+    """Skip embedding & saving trivial conversational turns (greetings, acknowledgments, tiny replies)."""
+    clean_query = " ".join(user_query.split())
+    normalized_query = re.sub(r"[^\w\s]", "", clean_query.lower()).strip()
+    if not normalized_query or normalized_query in _TRIVIAL_QUERIES:
+        return False
+    if len(clean_query) < _MIN_PERSIST_QUERY_CHARS:
+        return False
+    clean_answer = " ".join(_CITATION_RE.sub("", assistant_response).split())
+    return len(clean_answer) >= _MIN_PERSIST_ANSWER_CHARS
+
+
+def _build_memory_content(user_query: str, assistant_response: str) -> str:
+    """Build concise memory text directly from the query and generate_node's lead answer (no LLM call)."""
+    clean_query = " ".join(user_query.split())
+    if len(clean_query) > _MAX_QUERY_CHARS:
+        clean_query = clean_query[:_MAX_QUERY_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
+
+    # generate_node puts the concise direct answer in the first paragraph
+    lead_para = assistant_response.strip().split("\n\n", 1)[0]
+    clean_answer = " ".join(_CITATION_RE.sub("", lead_para).split())
+    if len(clean_answer) > _MAX_ANSWER_CHARS:
+        clean_answer = clean_answer[:_MAX_ANSWER_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
+
+    return f"Q: {clean_query} | {clean_answer}"
+
 
 async def persist_session_memory(
     db: AsyncSession,
@@ -22,52 +86,25 @@ async def persist_session_memory(
     message_id: uuid.UUID | None = None,
 ) -> SessionMemory | None:
     """
-    Extracts a concise research insight from a chat exchange, generates its vector embedding,
-    and stores it in the `session_memories` table.
+    Formats a concise memory entry directly from the chat exchange (no LLM call),
+    generates its vector embedding, and stores it in the `session_memories` table.
     """
-    if not user_query or not assistant_response:
+    if (
+        not user_query
+        or not user_query.strip()
+        or not assistant_response
+        or not assistant_response.strip()
+    ):
+        return None
+    if not _is_worth_persisting(user_query, assistant_response):
+        logger.debug(
+            "Skipping session memory persistence for trivial turn", session_id=str(session_id)
+        )
         return None
 
     try:
-        # 1. Synthesize concise memory content
-        memory_content = ""
-        try:
-            from langchain_core.prompts import PromptTemplate
-            from langchain_google_genai import ChatGoogleGenerativeAI
-
-            from app.core.config import settings
-
-            llm = ChatGoogleGenerativeAI(
-                model=settings.LLM_MODEL,
-                google_api_key=settings.GEMINI_API_KEY,
-                temperature=0,
-            )
-            prompt = PromptTemplate.from_template(
-                "Extract 1 concise, factual research insight or key context established in this exchange (under 25 words).\n"
-                "User query: {query}\n"
-                "Assistant response: {response}\n"
-                "Return ONLY the concise statement without preamble or quotes."
-            )
-            chain = prompt | llm
-            res = await chain.ainvoke(
-                {"query": user_query[:300], "response": assistant_response[:600]}
-            )
-            content_val = res.content
-            if isinstance(content_val, list):
-                memory_content = "".join(
-                    [p.get("text", "") if isinstance(p, dict) else str(p) for p in content_val]
-                ).strip()
-            else:
-                memory_content = str(content_val).strip()
-        except Exception as llm_err:
-            logger.debug(f"LLM memory extraction fallback: {llm_err}")
-
-        # Fallback if LLM extraction failed or returned empty
-        if not memory_content or len(memory_content) < 5:
-            clean_resp = assistant_response.replace("\n", " ").strip()
-            if len(clean_resp) > 180:
-                clean_resp = clean_resp[:180] + "..."
-            memory_content = f"Q: {user_query[:80]} | Insight: {clean_resp}"
+        # 1. Format memory directly from generate_node's answer (0 LLM calls)
+        memory_content = _build_memory_content(user_query, assistant_response)
 
         # 2. Generate vector embedding for the memory content
         # Raises when Gemini is unavailable; the memory is skipped rather than saved with a fake vector
@@ -95,6 +132,41 @@ async def persist_session_memory(
         return None
 
 
+def _build_memory_scope_filter(
+    session_id: uuid.UUID | None, user_id: uuid.UUID | None
+) -> tuple[str, dict[str, Any]]:
+    # When user_id is known, scope strictly to the user's own sessions (which includes session_id
+    # if owned by them, and never leaks memories from another user's session).
+    if user_id:
+        return "rs.user_id = :user_id", {"user_id": user_id}
+    if session_id:
+        return "sm.session_id = :session_id", {"session_id": session_id}
+    return "", {}
+
+
+async def _resolve_query_embedding(query: str, query_embedding_str: str | None) -> str | None:
+    if query_embedding_str:
+        return query_embedding_str
+    try:
+        query_embeddings = await generate_embeddings([query])
+    except EmbeddingUnavailable:
+        return None
+    return "[" + ",".join(map(str, query_embeddings[0])) + "]"
+
+
+def _format_memory_row(row: Any) -> dict[str, Any]:
+    mem_type = (
+        row.type if isinstance(row.type, str) else getattr(row.type, "value", "research_context")
+    )
+    return {
+        "id": str(row.id),
+        "type": mem_type,
+        "content": row.content,
+        "importance": row.importance,
+        "distance": float(row.distance) if row.distance is not None else 0.0,
+    }
+
+
 async def retrieve_session_memories(
     db: AsyncSession,
     session_id: uuid.UUID | None,
@@ -110,19 +182,9 @@ async def retrieve_session_memories(
         return []
 
     try:
-        where_conditions = []
-        params: dict[str, Any] = {"limit": limit}
-        if session_id:
-            where_conditions.append("sm.session_id = :session_id")
-            params["session_id"] = session_id
-        if user_id:
-            where_conditions.append("rs.user_id = :user_id")
-            params["user_id"] = user_id
-
-        if not where_conditions:
+        where_sql, scope_params = _build_memory_scope_filter(session_id, user_id)
+        if not where_sql:
             return []
-
-        where_sql = " OR ".join(where_conditions)
 
         # Fast check: verify if any matching session memories exist
         check_stmt = text(f"""
@@ -131,24 +193,18 @@ async def retrieve_session_memories(
             WHERE {where_sql}
             LIMIT 1
         """)  # noqa: S608 - where_sql is built from fixed strings; values are bind params
-        check_params = {k: v for k, v in params.items() if k != "limit"}
-        check_res = await db.execute(check_stmt, check_params)
+        check_res = await db.execute(check_stmt, scope_params)
         if not check_res.first():
             return []
 
-        # Generate embedding for the query if not provided
-        if not query_embedding_str:
-            try:
-                query_embeddings = await generate_embeddings([query])
-            except EmbeddingUnavailable:
-                return []
-            query_embedding_str = "[" + ",".join(map(str, query_embeddings[0])) + "]"
+        embedding_str = await _resolve_query_embedding(query, query_embedding_str)
+        if not embedding_str:
+            return []
 
-        params["embedding"] = query_embedding_str
-
+        params = {**scope_params, "limit": limit, "embedding": embedding_str}
         stmt = text(f"""
             SELECT sm.id, sm.type, sm.content, sm.importance,
-                   sm.embedding <-> :embedding AS distance
+                   sm.embedding <=> :embedding AS distance
             FROM session_memories sm
             JOIN research_sessions rs ON sm.session_id = rs.id
             WHERE {where_sql}
@@ -156,22 +212,7 @@ async def retrieve_session_memories(
             LIMIT :limit
         """)  # noqa: S608 - where_sql is built from fixed strings; values are bind params
         result = await db.execute(stmt, params)
-        rows = result.fetchall()
-
-        memories = []
-        for r in rows:
-            memories.append(
-                {
-                    "id": str(r.id),
-                    "type": r.type
-                    if isinstance(r.type, str)
-                    else getattr(r.type, "value", "research_context"),
-                    "content": r.content,
-                    "importance": r.importance,
-                    "distance": float(r.distance) if r.distance is not None else 0.0,
-                }
-            )
-        return memories
+        return [_format_memory_row(r) for r in result.fetchall()]
 
     except Exception as e:
         logger.warning(f"Error retrieving session memories: {e}")

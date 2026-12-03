@@ -5,6 +5,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDMixin
 
+CASCADE_DELETE_ORPHAN = "all, delete-orphan"
+
 
 class User(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "users"
@@ -17,12 +19,12 @@ class User(Base, UUIDMixin, TimestampMixin):
 
     # Relationships
     oauth_accounts = relationship(
-        "OAuthAccount", back_populates="user", cascade="all, delete-orphan"
+        "OAuthAccount", back_populates="user", cascade=CASCADE_DELETE_ORPHAN
     )
     research_sessions = relationship(
-        "ResearchSession", back_populates="user", cascade="all, delete-orphan"
+        "ResearchSession", back_populates="user", cascade=CASCADE_DELETE_ORPHAN
     )
-    sources = relationship("Source", back_populates="user", cascade="all, delete-orphan")
+    sources = relationship("Source", back_populates="user", cascade=CASCADE_DELETE_ORPHAN)
 
     def __repr__(self) -> str:
         return f"<User {self.email}>"

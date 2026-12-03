@@ -20,7 +20,7 @@ const SCENES: Array<{ id: Exclude<SceneId, 'meadow'>; src: string; position: str
  * scrolls. Each is dimmed by its own scrim (styles/global.css, `.mk-scene`) so outlined figures and text read on
  * it. A photo only loads once the reader is one scene away from it.
  */
-export default function SceneBackdrop({ scene }: { scene: SceneId }) {
+export default function SceneBackdrop({ scene }: Readonly<{ scene: SceneId }>) {
   const index = ORDER.indexOf(scene);
   const [reached, setReached] = useState(index);
   if (index > reached) setReached(index);

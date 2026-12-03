@@ -7,7 +7,7 @@ import { formatDistanceToNow } from 'date-fns';
 export function formatDate(dateString: string): string {
   try {
     const date = new Date(dateString);
-    if (isNaN(date.getTime())) return dateString;
+    if (Number.isNaN(date.getTime())) return dateString;
     return new Intl.DateTimeFormat('en-US', {
       month: 'short',
       day: 'numeric',
@@ -23,7 +23,7 @@ export function formatRelativeTime(dateString?: string | null): string {
   if (!dateString) return '';
   try {
     const date = new Date(dateString);
-    if (isNaN(date.getTime())) return '';
+    if (Number.isNaN(date.getTime())) return '';
     return formatDistanceToNow(date, { addSuffix: true });
   } catch {
     return '';
@@ -49,16 +49,110 @@ export function formatStatusLabel(status: string): string {
   }
 }
 
+function isUrlLike(str?: string | null): boolean {
+  if (!str) return false;
+  const trimmed = str.trim();
+  return /^https?:\/\//i.test(trimmed) || /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed);
+}
+
+function parseUrlSafe(trimmed: string): URL | null {
+  try {
+    return new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+  } catch {
+    return null;
+  }
+}
+
+function stripTrailingSlashes(pathname: string): string {
+  let end = pathname.length;
+  while (end > 0 && pathname[end - 1] === '/') {
+    end -= 1;
+  }
+  return pathname.slice(0, end);
+}
+
+function formatYouTubeUrl(urlObj: URL, pathname: string): string {
+  const v = urlObj.searchParams.get('v');
+  if (v) return `YouTube: Video (${v})`;
+  const pathParts = pathname.split('/').filter(Boolean);
+  if (pathParts.length > 0) return `YouTube: ${pathParts.at(-1) ?? ''}`;
+  return 'YouTube Video';
+}
+
+function formatGitHubUrl(pathname: string): string {
+  const parts = pathname.split('/').filter(Boolean);
+  if (parts.length >= 2) {
+    if (parts.length === 2) return `${parts[0]} / ${parts[1]}`;
+    const last = parts.at(-1) ?? '';
+    return `${parts[1]}: ${formatSlug(last)}`;
+  }
+  if (parts.length === 1) return `GitHub: ${parts[0]}`;
+  return 'GitHub Repository';
+}
+
+function formatArxivUrl(pathname: string): string {
+  const parts = pathname.split('/').filter(Boolean);
+  const id = parts.at(-1)?.replace(/\.pdf$/i, '');
+  return id ? `arXiv: ${id}` : 'arXiv Paper';
+}
+
+function formatWikipediaUrl(pathname: string): string | null {
+  const parts = pathname.split('/').filter(Boolean);
+  const wikiPart = parts.at(-1);
+  return wikiPart ? decodeURIComponent(wikiPart).replaceAll('_', ' ') : null;
+}
+
+function formatGenericUrl(hostname: string, pathname: string): string {
+  const pathSegments = pathname.split('/').filter(Boolean);
+  if (pathSegments.length > 0) {
+    const lastRaw = pathSegments.at(-1) ?? '';
+    let lastSegment = decodeURIComponent(lastRaw);
+    lastSegment = lastSegment.replace(/\.(html?|php|aspx?|md|pdf|txt)$/i, '');
+
+    if (/^\d+$/.test(lastSegment) && pathSegments.length > 1) {
+      const prev = decodeURIComponent(pathSegments.at(-2) ?? '');
+      return `${formatSlug(prev)} #${lastSegment}`;
+    }
+
+    const formatted = formatSlug(lastSegment);
+    if (formatted && formatted.length > 1) {
+      return formatted;
+    }
+  }
+
+  const domainName = hostname.split('.')[0] || hostname;
+  return domainName.charAt(0).toUpperCase() + domainName.slice(1);
+}
+
+function formatUrlTitle(urlObj: URL): string {
+  const hostname = urlObj.hostname.replace(/^www\./i, '');
+  const pathname = stripTrailingSlashes(urlObj.pathname);
+
+  if (hostname.includes('youtube.com') || hostname.includes('youtu.be')) {
+    return formatYouTubeUrl(urlObj, pathname);
+  }
+  if (hostname.includes('github.com')) {
+    return formatGitHubUrl(pathname);
+  }
+  if (hostname.includes('arxiv.org')) {
+    return formatArxivUrl(pathname);
+  }
+  if (hostname.includes('wikipedia.org')) {
+    const wikiTitle = formatWikipediaUrl(pathname);
+    if (wikiTitle) return wikiTitle;
+  }
+  return formatGenericUrl(hostname, pathname);
+}
+
+function formatLocalPath(trimmed: string): string {
+  const normalizedPath = trimmed.replaceAll('\\', '/');
+  const filename = normalizedPath.split('/').pop() || trimmed;
+  return formatSlug(filename.replace(/\.[^/.]+$/, ''));
+}
+
 export function normalizeSourceTitle(title?: string | null, uri?: string | null): string {
-  const isUrlLike = (str?: string | null) => {
-    if (!str) return false;
-    const trimmed = str.trim();
-    return /^https?:\/\//i.test(trimmed) || /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed);
-  };
-
-  const raw = (!title || isUrlLike(title)) ? (uri || title || '') : title;
-
-  if (!raw || !raw.trim()) {
+  const raw = !title || isUrlLike(title) ? uri || title || '' : title;
+  if (!raw?.trim()) {
     return 'Untitled Source';
   }
 
@@ -70,82 +164,8 @@ export function normalizeSourceTitle(title?: string | null, uri?: string | null)
   }
 
   try {
-    let urlObj: URL | null = null;
-    try {
-      urlObj = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
-    } catch {
-      urlObj = null;
-    }
-
-    if (urlObj) {
-      const hostname = urlObj.hostname.replace(/^www\./i, '');
-      const pathname = urlObj.pathname.replace(/\/+$/, '');
-
-      // YouTube
-      if (hostname.includes('youtube.com') || hostname.includes('youtu.be')) {
-        const v = urlObj.searchParams.get('v');
-        if (v) return `YouTube: Video (${v})`;
-        const pathParts = pathname.split('/').filter(Boolean);
-        if (pathParts.length > 0) return `YouTube: ${pathParts[pathParts.length - 1] ?? ''}`;
-        return 'YouTube Video';
-      }
-
-      // GitHub
-      if (hostname.includes('github.com')) {
-        const parts = pathname.split('/').filter(Boolean);
-        if (parts.length >= 2) {
-          if (parts.length === 2) return `${parts[0]} / ${parts[1]}`;
-          const last = parts[parts.length - 1] ?? '';
-          return `${parts[1]}: ${formatSlug(last)}`;
-        }
-        if (parts.length === 1) return `GitHub: ${parts[0]}`;
-        return 'GitHub Repository';
-      }
-
-      // arXiv
-      if (hostname.includes('arxiv.org')) {
-        const parts = pathname.split('/').filter(Boolean);
-        const id = parts[parts.length - 1]?.replace(/\.pdf$/i, '');
-        return id ? `arXiv: ${id}` : 'arXiv Paper';
-      }
-
-      // Wikipedia
-      if (hostname.includes('wikipedia.org')) {
-        const parts = pathname.split('/').filter(Boolean);
-        const wikiPart = parts[parts.length - 1];
-        if (wikiPart) {
-          return decodeURIComponent(wikiPart).replace(/_/g, ' ');
-        }
-      }
-
-      // General Web / Documentation URLs
-      const pathSegments = pathname.split('/').filter(Boolean);
-
-      if (pathSegments.length > 0) {
-        const lastRaw = pathSegments[pathSegments.length - 1] ?? '';
-        let lastSegment = decodeURIComponent(lastRaw);
-        lastSegment = lastSegment.replace(/\.(html?|php|asp[x]?|md|pdf|txt)$/i, '');
-
-        if (/^\d+$/.test(lastSegment) && pathSegments.length > 1) {
-          const prev = decodeURIComponent(pathSegments[pathSegments.length - 2] ?? '');
-          return `${formatSlug(prev)} #${lastSegment}`;
-        }
-
-        const formatted = formatSlug(lastSegment);
-        if (formatted && formatted.length > 1) {
-          return formatted;
-        }
-      }
-
-      // Fallback: Domain name
-      const domainName = hostname.split('.')[0] || hostname;
-      return domainName.charAt(0).toUpperCase() + domainName.slice(1);
-    }
-
-    // Local file path
-    const normalizedPath = trimmed.replace(/\\/g, '/');
-    const filename = normalizedPath.split('/').pop() || trimmed;
-    return formatSlug(filename.replace(/\.[^/.]+$/, ''));
+    const urlObj = parseUrlSafe(trimmed);
+    return urlObj ? formatUrlTitle(urlObj) : formatLocalPath(trimmed);
   } catch {
     return trimmed;
   }
@@ -165,12 +185,56 @@ function formatSlug(slug?: string | null): string {
     .join(' ');
 }
 
+const TRAILING_STOP_WORDS = new Set([
+  'to',
+  'of',
+  'and',
+  'in',
+  'on',
+  'for',
+  'with',
+  'from',
+  'about',
+  'the',
+  'a',
+  'an',
+  'vs',
+  'by',
+  'at',
+]);
+
+const TRAILING_PUNCTUATION = new Set([':', ',', '-', '.', '?', '!']);
+
+function isWhitespaceChar(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+function stripTrailingStopWord(text: string): string {
+  const trimmed = text.trimEnd();
+  let wordStart = trimmed.length;
+  while (wordStart > 0 && !isWhitespaceChar(trimmed[wordStart - 1] ?? '')) {
+    wordStart -= 1;
+  }
+  if (wordStart === 0) return trimmed;
+  const trailingWord = trimmed.slice(wordStart).toLowerCase();
+  if (!TRAILING_STOP_WORDS.has(trailingWord)) return trimmed;
+  return trimmed.slice(0, wordStart).trimEnd();
+}
+
+function stripTrailingPunctuation(text: string): string {
+  let end = text.length;
+  while (end > 0 && TRAILING_PUNCTUATION.has(text[end - 1] ?? '')) {
+    end -= 1;
+  }
+  return text.slice(0, end).trim();
+}
+
 /**
  * Clean and format chat session titles to ensure they are concise, meaningful summaries
  * rather than raw user prompts, cut-off questions, or boilerplate starters.
  */
 export function formatSessionTitle(rawTitle?: string | null): string {
-  if (!rawTitle || !rawTitle.trim()) {
+  if (!rawTitle?.trim()) {
     return 'Untitled Session';
   }
 
@@ -210,20 +274,16 @@ export function formatSessionTitle(rawTitle?: string | null): string {
   }
 
   // Strip trailing cut-off punctuation and prepositions (e.g., "to", "of", "and", "in", "for", "with", "from")
-  text = text.replace(/\s+(to|of|and|in|on|for|with|from|about|the|a|an|vs|by|at)$/i, '').trim();
-  text = text.replace(/[:,\-.?!]+$/, '').trim();
+  text = stripTrailingStopWord(text);
+  text = stripTrailingPunctuation(text);
 
   // Enforce a brief title length (max ~38 characters) without cutting words mid-way
   const MAX_TITLE_LEN = 38;
   if (text.length > MAX_TITLE_LEN) {
     const cut = text.slice(0, MAX_TITLE_LEN);
     const lastSpace = cut.lastIndexOf(' ');
-    if (lastSpace > 18) {
-      text = cut.slice(0, lastSpace).trim();
-    } else {
-      text = cut.trim();
-    }
-    text = text.replace(/[:,\-.?!]+$/, '').trim();
+    text = lastSpace > 18 ? cut.slice(0, lastSpace).trim() : cut.trim();
+    text = stripTrailingPunctuation(text);
   }
 
   // Capitalize first character if needed
@@ -234,6 +294,27 @@ export function formatSessionTitle(rawTitle?: string | null): string {
   return text || 'Research Session';
 }
 
+function deriveTitleFromSource(
+  prompt: string,
+  firstSource: { title?: string; type?: string; urlOrName?: string }
+): string | null {
+  const sourceTitle = normalizeSourceTitle(firstSource.title, firstSource.urlOrName);
+  if (!sourceTitle || sourceTitle === 'Untitled Source') return null;
+
+  const cleanSource = sourceTitle.length > 25 ? sourceTitle.slice(0, 25).trim() + '...' : sourceTitle;
+  const lowerPrompt = prompt.toLowerCase();
+  if (lowerPrompt.includes('summary') || lowerPrompt.includes('summarize')) {
+    return `${cleanSource}: Summary`;
+  }
+  if (lowerPrompt.includes('insight') || lowerPrompt.includes('chapter')) {
+    return `${cleanSource}: Insights`;
+  }
+  if (lowerPrompt.includes('architect') || lowerPrompt.includes('code')) {
+    return `${cleanSource}: Architecture`;
+  }
+  return `${cleanSource} Analysis`;
+}
+
 /**
  * Derive an initial brief title when creating a session from user prompt and attached sources.
  */
@@ -242,29 +323,14 @@ export function deriveInitialSessionTitle(
   attachedSources?: Array<{ title?: string; type?: string; urlOrName?: string }>
 ): string {
   // 1. If there's an attached source with a meaningful title, use it as anchor
-  if (attachedSources && attachedSources.length > 0) {
-    const firstSource = attachedSources[0];
-    if (firstSource) {
-      const sourceTitle = normalizeSourceTitle(firstSource.title, firstSource.urlOrName);
-      if (sourceTitle && sourceTitle !== 'Untitled Source') {
-        const cleanSource = sourceTitle.length > 25 ? sourceTitle.slice(0, 25).trim() + '...' : sourceTitle;
-        const lowerPrompt = prompt.toLowerCase();
-        if (lowerPrompt.includes('summary') || lowerPrompt.includes('summarize')) {
-          return `${cleanSource}: Summary`;
-        }
-        if (lowerPrompt.includes('insight') || lowerPrompt.includes('chapter')) {
-          return `${cleanSource}: Insights`;
-        }
-        if (lowerPrompt.includes('architect') || lowerPrompt.includes('code')) {
-          return `${cleanSource}: Architecture`;
-        }
-        return `${cleanSource} Analysis`;
-      }
-    }
+  const firstSource = attachedSources?.[0];
+  if (firstSource) {
+    const sourceBased = deriveTitleFromSource(prompt, firstSource);
+    if (sourceBased) return sourceBased;
   }
 
   // 2. Otherwise format and condense the prompt
-  if (prompt && prompt.trim()) {
+  if (prompt?.trim()) {
     const formatted = formatSessionTitle(prompt);
     if (formatted && formatted !== 'Untitled Session') {
       return formatted;

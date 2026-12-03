@@ -17,7 +17,7 @@ MIN_OVERLAP_WORDS = 2
 MIN_OVERLAP_SHARE = 0.35
 
 _CITATION = re.compile(r"\[(\d{1,3})\]")
-_CODE_FENCE = re.compile(r"```.*?(?:```|$)", re.S)
+_CODE_FENCE = re.compile(r"```(?:.*?```|.*)", re.S)
 _INLINE_CODE = re.compile(r"`[^`]*`")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _LIST_PREFIX = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")

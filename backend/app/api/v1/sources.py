@@ -26,6 +26,7 @@ from app.services.source_service import (
 )
 
 router = APIRouter()
+SOURCE_NOT_FOUND = "Source not found"
 
 
 @router.get("/", response_model=list[SourceRead], dependencies=[Depends(rate_limit_sources_read)])
@@ -56,7 +57,10 @@ async def read_source_counts(
 
 
 @router.get(
-    "/{source_id}", response_model=SourceRead, dependencies=[Depends(rate_limit_sources_read)]
+    "/{source_id}",
+    response_model=SourceRead,
+    dependencies=[Depends(rate_limit_sources_read)],
+    responses={404: {"description": SOURCE_NOT_FOUND}},
 )
 async def read_source_by_id(
     *,
@@ -67,7 +71,7 @@ async def read_source_by_id(
     """Retrieve a specific source by id."""
     source = await get_source(db, source_id=source_id, user_id=current_user.id)
     if not source:
-        raise HTTPException(status_code=404, detail="Source not found")
+        raise HTTPException(status_code=404, detail=SOURCE_NOT_FOUND)
     return source
 
 
@@ -115,6 +119,7 @@ async def upload_source(
     "/{source_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[Depends(rate_limit_sources_delete)],
+    responses={404: {"description": SOURCE_NOT_FOUND}},
 )
 async def delete_source_endpoint(
     *,
@@ -125,5 +130,5 @@ async def delete_source_endpoint(
     """Delete a specific source."""
     success = await delete_source(db, source_id=source_id, user_id=current_user.id)
     if not success:
-        raise HTTPException(status_code=404, detail="Source not found")
+        raise HTTPException(status_code=404, detail=SOURCE_NOT_FOUND)
     return None

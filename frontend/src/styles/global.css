@@ -2,11 +2,10 @@
 @import "tw-animate-css";
 
 @custom-variant dark (&:where(.dark, .dark *));
-@custom-variant light (&:where(.light, .light *));
 
 /* ── Design Tokens — Glass + Claude Orange System (Dark) ── */
-:root,
-.dark {
+:root {
+  color-scheme: dark;
   /* Surfaces - translucent, so the space backdrop reads through them. --bg is the solid colour behind the image. */
   --bg:               #0a0806;
   --sidebar-bg:       rgba(255, 255, 255, 0.04);
@@ -55,58 +54,40 @@
   --destructive-foreground: #FFFFFF;
   --ring:             #d97757;
   --input:            rgba(255, 255, 255, 0.11);
-}
 
-/* ── Design Tokens — Frosted Light System with Claude Orange Contrast ─────────── */
-.light {
-  /* Surfaces - opaque warm paper on a plain ivory page; no photograph and no frosted blur in light mode */
-  --bg:               #efe7de;
-  --sidebar-bg:       #f6f1ea;
-  --paper:            #fbf8f3;
-  --paper-elevated:   #fffdfa;
-  --subtle:           rgba(15, 23, 42, 0.05);
-  --border:           rgba(15, 23, 42, 0.11);
-  --border-hover:     rgba(15, 23, 42, 0.22);
-  --border-active:    #b5532f;
+  /* Knowledge Workspace (Sources + Graph + Copilot) */
+  /* Fills inside glass. --ws-canvas is a recessed well (inputs, tab tracks), --ws-solid an opaque stand-in for it. */
+  --ws-canvas:        rgba(9, 9, 11, 0.55);
+  --ws-solid:         #111114;
+  --ws-dock:          rgba(255, 255, 255, 0.05);
+  --ws-drawer:        #141418;
+  --ws-card:          rgba(24, 24, 29, 0.78);
+  --ws-card-hover:    rgba(36, 36, 44, 0.88);
+  --ws-line:          rgba(255, 255, 255, 0.085);
+  --ws-line-strong:   rgba(255, 255, 255, 0.17);
+  --ws-ink:           #f4f4f5;
+  --ws-ink-soft:      #a1a1aa;
+  --ws-ink-faint:     #71717a;
+  --ws-accent:        #d97757;
+  --ws-accent-ink:    #eba184;
+  --ws-accent-wash:   rgba(217, 119, 87, 0.14);
+  --ws-on-accent:     #2b1308;
+  --ws-ingest:        #eba184;
+  --ws-danger:        #f87171;
+  --ws-dot:           rgba(255, 255, 255, 0.07);
+  --ws-scrim:         rgba(2, 4, 8, 0.55);
+  --ws-glass:         rgba(17, 17, 20, 0.78);
+  --ws-panel:         rgba(17, 17, 20, 0.84);
+  --ws-center-panel:  rgba(10, 10, 13, 0.78);
+  --ws-shadow:        0 24px 60px rgba(0, 0, 0, 0.62);
+  --ws-shadow-sm:     0 8px 24px rgba(0, 0, 0, 0.42);
 
-  /* Claude Orange Accents, the warm orange of the cosmos flowers in the backdrop photo */
-  --blue-primary:     #b5532f;
-  --blue-hover:       #873a20;
-  --blue-light:       #c96442;
-  --blue-muted:       #fdf2ec;
-
-  /* Text - High Contrast Slate System */
-  --text-primary:     #0f172a;
-  --text-secondary:   #475569;
-  --text-disabled:    #64748b;
-
-  /* Brand */
-  --brand-primary:    #b5532f;
-  --brand-emerald:    #b5532f;
-  --brand-amber:      #b5532f;
-  --brand-error:      #dc2626;
-  --brand-platinum:   #334155;
-  --brand-zinc:       #64748b;
-
-  /* shadcn/ui compatible tokens */
-  --background:       transparent;
-  --foreground:       #0f172a;
-  --card:             #fbf8f3;
-  --card-foreground:  #0f172a;
-  --popover:          #fffdfa;
-  --popover-foreground: #0f172a;
-  --primary:          #b5532f;
-  --primary-foreground: #ffffff;
-  --secondary:        rgba(15, 23, 42, 0.05);
-  --secondary-foreground: #0f172a;
-  --muted:            rgba(15, 23, 42, 0.05);
-  --muted-foreground: #475569;
-  --accent:           rgba(181, 83, 47, 0.1);
-  --accent-foreground: #b5532f;
-  --destructive:      #dc2626;
-  --destructive-foreground: #ffffff;
-  --ring:             #b5532f;
-  --input:            rgba(15, 23, 42, 0.11);
+  /* Liquid glass. Strong is for anything that opens over other content: dialogs, popovers, menus, tooltips. */
+  --glass-tint:        rgba(13, 15, 19, 0.5);
+  --glass-tint-strong: rgba(13, 15, 19, 0.68);
+  --glass-edge:        rgba(255, 255, 255, 0.13);
+  --glass-sheen:       rgba(255, 255, 255, 0.075);
+  --glass-rim:         inset 0 1px 0 rgba(255, 255, 255, 0.17), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
 }
 
 @theme inline {
@@ -137,6 +118,7 @@
   --radius-lg:                9999px;
   --radius-xl:                9999px;
   --breakpoint-xs:            26rem;
+  --font-mono:                var(--font-code);
 }
 
 /* ── Base Reset & Mobile Ergonomics ────────────────────────────────────── */
@@ -165,9 +147,6 @@ html, body {
 
 html {
   scroll-behavior: smooth;
-}
-
-html {
   background-color: var(--bg);
 }
 
@@ -204,53 +183,10 @@ body::after {
     rgba(3, 5, 9, 0.04);
   image-rendering: pixelated;
 }
-/* Light mode shows the photograph raw: no brightness lift, no wash, no pixel mesh */
-.light body::before {
-  filter: none;
-}
-.light body::after {
-  display: none;
-}
 
 /* Text sitting directly on the photograph, with no glass behind it */
 .on-space {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 2px 18px rgba(0, 0, 0, 0.75);
-}
-
-/* Light mode keeps the dark photographs, so text sitting straight on them takes light ink (with the same shadow
-   as dark mode, via .on-space above). Every opaque surface puts the dark ink back, below. */
-.light body {
-  --ws-ink:         #f4f4f5;
-  --ws-ink-soft:    #e6e7e7;
-  --ws-ink-faint:   #cfd2d2;
-  --text-primary:   #f4f4f5;
-  --text-secondary: #e6e7e7;
-  --text-disabled:  #cfd2d2;
-  --foreground:     #f4f4f5;
-  /* A soft dark halo so light text stays readable over the bright parts of the raw photos (clouds, sky) */
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6), 0 0 10px rgba(0, 0, 0, 0.45), 0 0 28px rgba(0, 0, 0, 0.35);
-}
-/* In the components layer so a text colour utility on the surface itself still wins */
-@layer components {
-  .light :is(
-    .glass, .glass-strong, .ws-panel,
-    [class*="bg-[var(--mk-face)]"], [class*="bg-[var(--mk-footer)]"], [class*="bg-[var(--ws-glass)]"],
-    [class*="bg-[var(--ws-solid)]"], [class*="bg-[var(--ws-drawer)]"]
-  ) {
-    --ws-ink:         #0f172a;
-    --ws-ink-soft:    #475569;
-    --ws-ink-faint:   #566579;
-    --text-primary:   #0f172a;
-    --text-secondary: #475569;
-    --text-disabled:  #64748b;
-    --foreground:     #0f172a;
-    color: var(--text-primary);
-    text-shadow: none;
-  }
-  /* Filled accent buttons carry their own contrast */
-  .light .glass-accent {
-    text-shadow: none;
-  }
 }
 
 /* ── Wordmark ── the Dusk name is set in Geist ─────────────────────────── */
@@ -262,10 +198,6 @@ body::after {
 /* ── Text input carets ───────────────────────────────────────────────────── */
 input, textarea {
   caret-color: #d97757 !important;
-}
-
-.light input, .light textarea {
-  caret-color: #b5532f !important;
 }
 
 /* ── Scrollbars ──────────────────────────────────────────────────────────── */
@@ -305,14 +237,9 @@ input, textarea {
   color: #f6d9cc;
 }
 
-.light ::selection {
-  background-color: #f8e0d5;
-  color: #5c2814;
-}
-
 /* ── Code fonts ─────────────────────────────────────────────────────────── */
 code, pre {
-  font-family: 'JetBrains Mono', 'Fira Code', 'Courier New', monospace;
+  font-family: var(--font-code);
 }
 
 /* ── Keyframe Animations ─────────────────────────────────────────────────── */
@@ -371,7 +298,7 @@ code, pre {
   padding-bottom: 0.25rem;
 }
 .markdown-body code {
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-code);
   background: var(--subtle);
   padding: 0.15em 0.4em;
   font-size: 0.875em;
@@ -390,116 +317,6 @@ code, pre {
   background: transparent;
   padding: 0;
   border: none;
-}
-
-/* ── Prose-like Markdown styles (Light) ─────────────────────────────────── */
-.light .markdown-body h1,
-.light .markdown-body h2,
-.light .markdown-body h3,
-.light .markdown-body h4 {
-  color: #0f172a;
-}
-.light .markdown-body p {
-  color: #1e293b;
-}
-.light .markdown-body a {
-  color: #b5532f;
-}
-.light .markdown-body a:hover {
-  color: #873a20;
-}
-.light .markdown-body blockquote {
-  border-left: 2px solid #b5532f;
-  color: #475569;
-}
-.light .markdown-body pre code {
-  background: transparent;
-  color: #0f172a;
-}
-
-/* ── Universal Light Mode Component Color Overrides ──────────────────────── */
-/* Text colors */
-.light .text-\[\#f4f4f5\],
-.light .text-\[\#F4F4F5\],
-.light .text-\[\#e4e4e7\] {
-  color: var(--text-primary) !important;
-}
-
-.light .text-\[\#b1b4b4\],
-.light .text-\[\#b1b4b4\] {
-  color: var(--text-secondary) !important;
-}
-
-.light .text-\[\#979a9a\],
-.light .text-\[\#979a9a\] {
-  color: var(--text-disabled) !important;
-}
-/* ── Knowledge Workspace (Sources + Graph + Copilot) ─────────────────────── */
-:root,
-.dark {
-  /* Fills inside glass. --ws-canvas is a recessed well (inputs, tab tracks), --ws-solid an opaque stand-in for it. */
-  --ws-canvas:        rgba(0, 0, 0, 0.26);
-  --ws-solid:         #101216;
-  --ws-dock:          rgba(255, 255, 255, 0.06);
-  --ws-drawer:        #15171b;
-  --ws-card:          rgba(255, 255, 255, 0.05);
-  --ws-card-hover:    rgba(255, 255, 255, 0.1);
-  --ws-line:          rgba(255, 255, 255, 0.11);
-  --ws-line-strong:   rgba(255, 255, 255, 0.22);
-  --ws-ink:           #f4f4f5;
-  --ws-ink-soft:      #c4c7c7;
-  --ws-ink-faint:     #aaaeae;
-  --ws-accent:        #d97757;
-  --ws-accent-ink:    #eba184;
-  --ws-accent-wash:   rgba(217, 119, 87, 0.12);
-  --ws-on-accent:     #2b1308;
-  --ws-ingest:        #eba184;
-  --ws-danger:        #f87171;
-  --ws-dot:           rgba(255, 255, 255, 0.08);
-  --ws-scrim:         rgba(2, 4, 8, 0.42);
-  --ws-glass:         rgba(13, 15, 19, 0.46);
-  --ws-panel:         rgba(5, 7, 10, 0.62);
-  --ws-shadow:        0 24px 60px rgba(0, 0, 0, 0.5);
-  --ws-shadow-sm:     0 8px 24px rgba(0, 0, 0, 0.35);
-
-  /* Liquid glass. Strong is for anything that opens over other content: dialogs, popovers, menus, tooltips. */
-  --glass-tint:        rgba(13, 15, 19, 0.5);
-  --glass-tint-strong: rgba(13, 15, 19, 0.68);
-  --glass-edge:        rgba(255, 255, 255, 0.13);
-  --glass-sheen:       rgba(255, 255, 255, 0.075);
-  --glass-rim:         inset 0 1px 0 rgba(255, 255, 255, 0.17), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
-}
-
-.light {
-  --ws-canvas:        rgba(15, 23, 42, 0.04);
-  --ws-solid:         #f3ede5;
-  --ws-dock:          #fbf8f3;
-  --ws-drawer:        #fbf8f3;
-  --ws-card:          rgba(15, 23, 42, 0.03);
-  --ws-card-hover:    rgba(15, 23, 42, 0.06);
-  --ws-line:          rgba(15, 23, 42, 0.11);
-  --ws-line-strong:   rgba(15, 23, 42, 0.22);
-  --ws-ink:           #0f172a;
-  --ws-ink-soft:      #475569;
-  --ws-ink-faint:     #566579;
-  --ws-accent:        #b5532f;
-  --ws-accent-ink:    #9a4426;
-  --ws-accent-wash:   rgba(181, 83, 47, 0.08);
-  --ws-on-accent:     #ffffff;
-  --ws-ingest:        #b5532f;
-  --ws-danger:        #dc2626;
-  --ws-dot:           rgba(15, 23, 42, 0.08);
-  --ws-scrim:         rgba(15, 23, 42, 0.2);
-  --ws-glass:         #fbf8f3;
-  --ws-panel:         #f8f4ee;
-  --ws-shadow:        0 24px 60px rgba(15, 23, 42, 0.16);
-  --ws-shadow-sm:     0 8px 24px rgba(15, 23, 42, 0.08);
-
-  --glass-tint:        #fbf8f3;
-  --glass-tint-strong: #fffdfa;
-  --glass-edge:        rgba(15, 23, 42, 0.11);
-  --glass-sheen:       transparent;
-  --glass-rim:         inset 0 0 0 transparent;
 }
 
 /* In the components layer so Tailwind utilities on the same element (border colours, shadows, widths) still win.
@@ -522,20 +339,244 @@ code, pre {
   .glass-accent {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 20px color-mix(in srgb, var(--ws-accent) 28%, transparent);
   }
+
+  /* ── Session Browser Cards — deep obsidian frosted glass with crisp rim & high-contrast legibility ── */
+  .session-card {
+    background:
+      linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.055) 0%,
+        rgba(255, 255, 255, 0.015) 42%,
+        rgba(217, 119, 87, 0.035) 100%
+      ),
+      rgba(9, 10, 14, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.03),
+      0 12px 32px rgba(0, 0, 0, 0.65);
+    -webkit-backdrop-filter: blur(28px) saturate(150%) brightness(0.82);
+    backdrop-filter: blur(28px) saturate(150%) brightness(0.82);
+  }
+  .session-card:hover {
+    background:
+      linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.085) 0%,
+        rgba(255, 255, 255, 0.025) 45%,
+        rgba(217, 119, 87, 0.075) 100%
+      ),
+      rgba(15, 16, 22, 0.92);
+    border-color: rgba(235, 161, 132, 0.42);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.20),
+      0 16px 40px rgba(0, 0, 0, 0.74),
+      0 0 0 1px rgba(217, 119, 87, 0.16);
+  }
+  .session-card-active {
+    background:
+      linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.06) 0%,
+        rgba(255, 255, 255, 0.015) 42%,
+        rgba(217, 119, 87, 0.06) 100%
+      ),
+      rgba(11, 12, 17, 0.90);
+    border-color: rgba(217, 119, 87, 0.46);
+    box-shadow:
+      inset 0 1px 0 rgba(235, 161, 132, 0.24),
+      0 12px 32px rgba(0, 0, 0, 0.68);
+  }
+  .session-card-title {
+    color: #ffffff;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85), 0 0 1px rgba(0, 0, 0, 0.6);
+  }
+  .session-card-meta {
+    color: #d4d4d8;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  }
+  .session-card-icon {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: #f4f4f5;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+  .session-card:hover .session-card-icon {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.26);
+    color: #ffffff;
+  }
+
+  .session-pinned-card {
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      0 12px 32px rgba(0, 0, 0, 0.52);
+  }
+  .session-pinned-card:hover {
+    border-color: rgba(235, 161, 132, 0.48);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.36),
+      0 18px 44px rgba(0, 0, 0, 0.62),
+      0 0 0 1px rgba(217, 119, 87, 0.16);
+  }
+  .session-pinned-scrim {
+    background: linear-gradient(
+      to top,
+      rgba(0, 0, 0, 0.82) 0%,
+      rgba(0, 0, 0, 0.42) 42%,
+      rgba(0, 0, 0, 0.10) 75%,
+      rgba(0, 0, 0, 0.05) 100%
+    );
+  }
+
+  /* ── MindMap Liquid Glass System (Panel, Canvas & Orange-Tinted Pills) ── */
+  .mindmap-panel-glass {
+    background:
+      linear-gradient(155deg, rgba(255, 255, 255, 0.08) 0%, rgba(217, 119, 87, 0.05) 42%, rgba(13, 15, 19, 0.38) 100%),
+      rgba(13, 15, 19, 0.46);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      inset 0 -1px 0 rgba(217, 119, 87, 0.08),
+      0 28px 80px rgba(0, 0, 0, 0.62);
+    -webkit-backdrop-filter: blur(34px) saturate(185%) brightness(1.03);
+    backdrop-filter: blur(34px) saturate(185%) brightness(1.03);
+  }
+
+  .mindmap-canvas-glass {
+    background:
+      radial-gradient(circle at 18% 22%, rgba(217, 119, 87, 0.09), transparent 52%),
+      radial-gradient(circle at 82% 78%, rgba(235, 161, 132, 0.06), transparent 50%),
+      radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1.2px),
+      rgba(10, 12, 16, 0.24);
+    background-size: 100% 100%, 100% 100%, 24px 24px, 100% 100%;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+  }
+
+  .mindmap-toolbar-glass {
+    background:
+      linear-gradient(160deg, rgba(255, 255, 255, 0.10), rgba(217, 119, 87, 0.05) 55%, transparent),
+      rgba(13, 15, 19, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.36);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    backdrop-filter: blur(22px) saturate(180%);
+  }
+
+  .mindmap-pill {
+    background:
+      linear-gradient(
+        145deg,
+        rgba(235, 161, 132, 0.24) 0%,
+        rgba(217, 119, 87, 0.14) 52%,
+        rgba(154, 68, 38, 0.18) 100%
+      ),
+      rgba(18, 13, 11, 0.40);
+    border: 1px solid rgba(235, 161, 132, 0.34);
+    color: #fff7f2;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 232, 220, 0.32),
+      inset 0 -1px 0 rgba(217, 119, 87, 0.16),
+      0 8px 22px rgba(0, 0, 0, 0.30);
+    -webkit-backdrop-filter: blur(18px) saturate(185%);
+    backdrop-filter: blur(18px) saturate(185%);
+    transition:
+      transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 180ms ease,
+      box-shadow 180ms ease,
+      background 180ms ease;
+  }
+
+  .mindmap-pill:hover:not(:disabled) {
+    transform: translateY(-1px);
+    background:
+      linear-gradient(
+        145deg,
+        rgba(235, 161, 132, 0.34) 0%,
+        rgba(217, 119, 87, 0.22) 52%,
+        rgba(181, 83, 47, 0.26) 100%
+      ),
+      rgba(22, 15, 12, 0.48);
+    border-color: rgba(235, 161, 132, 0.62);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 240, 232, 0.45),
+      inset 0 -1px 0 rgba(217, 119, 87, 0.24),
+      0 10px 28px rgba(217, 119, 87, 0.20),
+      0 6px 18px rgba(0, 0, 0, 0.35);
+  }
+
+  .mindmap-pill:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .mindmap-pill-root {
+    background:
+      linear-gradient(
+        145deg,
+        rgba(235, 161, 132, 0.36) 0%,
+        rgba(217, 119, 87, 0.24) 50%,
+        rgba(181, 83, 47, 0.30) 100%
+      ),
+      rgba(24, 15, 11, 0.46);
+    border-color: rgba(235, 161, 132, 0.54);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 240, 232, 0.44),
+      inset 0 -1px 0 rgba(217, 119, 87, 0.24),
+      0 12px 32px rgba(217, 119, 87, 0.22),
+      0 8px 24px rgba(0, 0, 0, 0.38);
+  }
+
+  .mindmap-pill-source {
+    background:
+      linear-gradient(
+        145deg,
+        rgba(235, 161, 132, 0.14) 0%,
+        rgba(217, 119, 87, 0.08) 55%,
+        rgba(20, 16, 15, 0.38) 100%
+      ),
+      rgba(16, 14, 14, 0.34);
+    border-color: rgba(235, 161, 132, 0.22);
+    color: #f3e4dc;
+  }
+
+  .mindmap-pill-selected {
+    border-color: rgba(235, 161, 132, 0.85);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 244, 238, 0.55),
+      0 0 0 2px rgba(217, 119, 87, 0.34),
+      0 12px 32px rgba(217, 119, 87, 0.28);
+  }
+
+  .mindmap-toggle-btn {
+    background:
+      linear-gradient(145deg, rgba(235, 161, 132, 0.30), rgba(217, 119, 87, 0.16)),
+      rgba(18, 14, 12, 0.52);
+    border: 1px solid rgba(235, 161, 132, 0.42);
+    color: #ffe8dc;
+    box-shadow: inset 0 1px 0 rgba(255, 238, 228, 0.34), 0 4px 12px rgba(0, 0, 0, 0.28);
+    -webkit-backdrop-filter: blur(14px) saturate(170%);
+    backdrop-filter: blur(14px) saturate(170%);
+  }
+
+  .mindmap-toggle-btn:hover {
+    border-color: rgba(235, 161, 132, 0.78);
+    background:
+      linear-gradient(145deg, rgba(235, 161, 132, 0.44), rgba(217, 119, 87, 0.28)),
+      rgba(26, 16, 12, 0.60);
+    color: #ffffff;
+  }
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root.dark { --glass-tint: rgba(13, 15, 19, 0.9); --glass-tint-strong: rgba(13, 15, 19, 0.96); --ws-glass: rgba(13, 15, 19, 0.9); }
+  :root { --glass-tint: rgba(13, 15, 19, 0.9); --glass-tint-strong: rgba(13, 15, 19, 0.96); --ws-glass: rgba(13, 15, 19, 0.9); }
 }
 /* Heavier frost rather than solid panels: Windows reports this whenever Transparency effects or battery saver is on */
 @media (prefers-reduced-transparency: reduce) {
-  :root.dark { --glass-tint: rgba(13, 15, 19, 0.7); --glass-tint-strong: rgba(13, 15, 19, 0.84); --ws-glass: rgba(13, 15, 19, 0.7); --ws-panel: rgba(5, 7, 10, 0.76); }
-}
-
-/* Light mode is flat: no frosted blur on any surface (opaque tokens above stand in for it) */
-.light :is(.glass, .glass-strong, .ws-panel, [class*="backdrop-blur"]) {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  :root { --glass-tint: rgba(13, 15, 19, 0.7); --glass-tint-strong: rgba(13, 15, 19, 0.84); --ws-glass: rgba(13, 15, 19, 0.7); --ws-panel: rgba(5, 7, 10, 0.76); }
 }
 
 /* Two voices. The interface (controls, labels, the question you typed) speaks in Geist; what you read (answers and
@@ -543,6 +584,17 @@ code, pre {
 :root {
   --font-ui: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-reading: 'Source Serif 4 Variable', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --font-code: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Courier New', monospace;
+  --ui-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Easing scale. Hovers and colour changes use out-quart; overlays open on out-cubic and leave on in-cubic, so
+     they arrive softly and get out of the way fast; toasts and cards land on out-quint; sheets on the drawer curve. */
+  --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-cubic: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-cta: cubic-bezier(0.2, 1, 0.25, 1);
+  --press-scale: 0.97;
 }
 .font-ui { font-family: var(--font-ui); }
 .font-reading { font-family: var(--font-reading); font-optical-sizing: auto; }
@@ -559,12 +611,23 @@ code, pre {
   background-size: 22px 22px;
 }
 
-/* The map's and the chat's ground: dark (or light) and see-through, blurring the photo behind, with no edge drawn */
+/* The ground of the workspace's side panels (sources on left, studio/map on right): elevated matte obsidian cards */
 .ws-panel {
-  border-radius: 32px;
+  border-radius: 20px;
+  border: 1px solid var(--ws-line);
   background: var(--ws-panel);
-  -webkit-backdrop-filter: blur(28px) saturate(140%);
-  backdrop-filter: blur(28px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(140%);
+  box-shadow: var(--ws-shadow-sm);
+}
+
+/* The center chat column: slightly deeper matte canvas so the side cards frame it cleanly */
+.ws-panel-center {
+  border-radius: 20px;
+  border: 1px solid var(--ws-line);
+  background: var(--ws-center-panel);
+  -webkit-backdrop-filter: blur(24px) saturate(130%);
+  backdrop-filter: blur(24px) saturate(130%);
 }
 /* The map fades out where it ends rather than stopping at a hard edge */
 .ws-fade-edges {
@@ -620,7 +683,6 @@ code, pre {
   height: 9px;
   border-radius: 9999px;
   border: 1px solid var(--ws-line-strong);
-  background: var(--ws-solid);
   pointer-events: none;
   transition: background-color 0.15s ease, border-color 0.15s ease;
   /* --lit (0 to 1) is set by useBranchPulse as the pulse passes this node */
@@ -664,18 +726,6 @@ code, pre {
    Intro: contents rise in from blur once per mount, in reading order; `--d` sets each element's delay (see
    `introDelay` in lib/motion.ts). Fill is backwards only, so nothing is held after landing.
    Press: a weighted hover and a physical press on controls. Both stand down under reduced motion. */
-:root {
-  --ui-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  /* Easing scale. Hovers and colour changes use out-quart; overlays open on out-cubic and leave on in-cubic, so
-     they arrive softly and get out of the way fast; toasts and cards land on out-quint; sheets on the drawer curve. */
-  --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
-  --ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
-  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-cubic: cubic-bezier(0.55, 0.055, 0.675, 0.19);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-cta: cubic-bezier(0.2, 1, 0.25, 1);
-  --press-scale: 0.97;
-}
 .ui-in-up,
 .ui-in-card,
 .ui-in-left,
@@ -724,6 +774,24 @@ code, pre {
     uiInBlurCard 0.35s cubic-bezier(0.33, 1, 0.68, 1) var(--d, 0ms) backwards;
 }
 @keyframes uiInWindow { from { transform: scale(0.92); } }
+
+/* Mind map opening inside the Studio panel: smooth centered zoom-in entrance */
+.mindmap-zoom-in {
+  transform-origin: center center;
+  animation: mindmapZoomIn 360ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+@keyframes mindmapZoomIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
 
 /* Pressable. Lists every property Tailwind's transition-colors does, so it can stand in for it. Uses the `scale`
    property, which leaves Tailwind's translate and rotate utilities alone. */
@@ -855,10 +923,12 @@ svg :is(.ui-in-pop, .ui-in-up, .ui-float, .ui-pulse-ring) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .animate-fade-in-up, .animate-spin-slow { animation: none; }
   .ws-ingest-bar { animation: none; transform: none; width: 100% !important; opacity: 0.5; }
   .ws-motion { transition: none !important; }
   .home-branch-spine { animation: none; }
-  .ui-in-up, .ui-in-card, .ui-in-left, .ui-in-pop, .ui-in-fade, .ui-in-window, .ui-in-drop { animation: none; }
+  .ui-in-up, .ui-in-card, .ui-in-left, .ui-in-pop, .ui-in-fade, .ui-in-window, .ui-in-drop, .mindmap-zoom-in { animation: none; }
   .ui-in-hero, .ui-in-sheet { animation: none; }
   .ui-draw, .ui-float, .ui-pulse-ring { animation: none; }
   .ui-press:active:not(:disabled), .ui-cta:active:not(:disabled) { scale: none; }
@@ -1116,17 +1186,12 @@ svg :is(.ui-in-pop, .ui-in-up, .ui-float, .ui-pulse-ring) {
     rgba(10, 9, 9, calc(var(--ws-scene-scrim) * 0.8)) 100%
   );
 }
-/* The meadow matches body's own photo: lifted a little in dark mode, raw in light */
+/* The meadow matches body's own photo */
 .ws-scene--meadow { filter: brightness(1.15) saturate(1.05); }
 .ws-scene--forest { --ws-scene-scrim: 0.12; }
 .ws-scene--butte { --ws-scene-scrim: 0.3; }
 .ws-scene--ridges { --ws-scene-scrim: 0.38; }
 .ws-scene--valley { --ws-scene-scrim: 0.3; }
-.light .ws-scene--meadow { filter: none; }
-.light .ws-scene--forest { --ws-scene-scrim: 0; }
-.light .ws-scene--butte,
-.light .ws-scene--valley { --ws-scene-scrim: 0.14; }
-.light .ws-scene--ridges { --ws-scene-scrim: 0.2; }
 
 /* The workspace's calmer ground (WorkspaceBackdrop adds .ws-calm): the same scene and pixel mesh, over a darker scrim
    so panels and the text on them read cleanly */
@@ -1134,11 +1199,6 @@ body.ws-calm::after {
   background:
     url('../assets/backgrounds/dither-mesh.png') 0 0 / 256px 256px repeat,
     rgba(3, 5, 9, 0.45);
-}
-/* Light mode has no mesh; it just takes a lighter scrim */
-.light body.ws-calm::after {
-  display: block;
-  background: rgba(3, 5, 9, 0.25);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1275,12 +1335,6 @@ svg .ui-reveal-pop {
   --mk-footer: rgba(10, 9, 9, 0.55);
   --mk-scrim: 10, 9, 9;
 }
-.light .mk-page {
-  --mk-face: rgba(251, 248, 243, 0.96);
-  --mk-stroke: rgba(15, 23, 42, 0.3);
-  --mk-footer: #f6f1ea;
-  --mk-scrim: 239, 231, 222;
-}
 
 /* Scenes: one fixed landscape per part of the page, crossfading as the reader scrolls (SceneBackdrop.tsx). Each is
    dimmed by its own scrim: near-solid behind the line drawings, lifting at the end so the last landscape shows. */
@@ -1322,12 +1376,6 @@ svg .ui-reveal-pop {
     rgba(var(--mk-scrim), 0.22) 58%,
     rgba(var(--mk-scrim), 0.5) 100%
   );
-}
-
-/* Light mode: each landscape shows raw, with no wash and no pixel mesh */
-.light .mk-scene::before,
-.light .mk-scene::after {
-  display: none;
 }
 
 /* Feature pictures fade out at the bottom edge, as if they continue below */
@@ -1378,10 +1426,6 @@ svg .ui-reveal-pop {
   to { transform: translateX(200%); }
 }
 
-/* Typing caret in the palette picture */
-.mk-caret { animation: mkCaret 1.1s steps(1) infinite; }
-@keyframes mkCaret { 50% { opacity: 0; } }
-
 /* The footer's oversized name, cut off by the bottom edge */
 .mk-footer-mark {
   font-size: clamp(76px, 19vw, 260px);
@@ -1395,6 +1439,6 @@ svg .ui-reveal-pop {
 
 @media (prefers-reduced-motion: reduce) {
   .mk-scene { transition-duration: 200ms; }
-  .is-live .mk-pipe-pulse, .mk-indeterminate, .mk-caret { animation: none; }
+  .is-live .mk-pipe-pulse, .mk-indeterminate { animation: none; }
   .mk-indeterminate { transform: translateX(50%); }
 }

@@ -16,7 +16,7 @@ from app.core.security import JWTError, decode_access_token
 from app.db.session import get_db
 
 
-async def get_current_user_id(authorization: str = Header(...)) -> UUID:
+def get_current_user_id(authorization: str = Header(...)) -> UUID:
     """Extract and validate the user ID from the Authorization header.
 
     Expects: ``Authorization: Bearer <token>``

@@ -9,7 +9,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { authApi } from '@/api/auth';
-import { useTheme } from '@/features/theme';
 
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 
@@ -37,20 +36,19 @@ let gisScriptPromise: Promise<void> | null = null;
 
 function loadGisScript(): Promise<void> {
   if (window.google?.accounts?.id) return Promise.resolve();
-  if (!gisScriptPromise) {
-    gisScriptPromise = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = GIS_SRC;
-      script.async = true;
-      script.defer = true;
-      script.onload = () => resolve();
-      script.onerror = () => {
-        gisScriptPromise = null; // allow a retry on next mount
-        reject(new Error('Failed to load Google Identity Services'));
-      };
-      document.head.appendChild(script);
-    });
-  }
+  gisScriptPromise ??= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = GIS_SRC;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      script.remove();
+      gisScriptPromise = null; // allow a retry on next mount
+      reject(new Error('Failed to load Google Identity Services'));
+    };
+    document.head.appendChild(script);
+  });
   return gisScriptPromise;
 }
 
@@ -62,7 +60,7 @@ interface GoogleSignInButtonProps {
   divider?: 'before' | 'after';
 }
 
-function OrDivider({ className }: { className?: string }) {
+function OrDivider({ className }: Readonly<{ className?: string }>) {
   return (
     <div className={`relative flex items-center ${className ?? ''}`}>
       <div className="flex-grow border-t border-[var(--ws-line)]" />
@@ -72,10 +70,9 @@ function OrDivider({ className }: { className?: string }) {
   );
 }
 
-export default function GoogleSignInButton({ onCredential, text = 'continue_with', disabled, divider = 'before' }: GoogleSignInButtonProps) {
+export default function GoogleSignInButton({ onCredential, text = 'continue_with', disabled, divider = 'before' }: Readonly<GoogleSignInButtonProps>) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [loadError, setLoadError] = useState(false);
-  const { theme } = useTheme();
 
   // Latest callback without re-initialising GIS on every render
   const onCredentialRef = useRef(onCredential);
@@ -111,7 +108,7 @@ export default function GoogleSignInButton({ onCredential, text = 'continue_with
         container.innerHTML = '';
         gis.renderButton(container, {
           type: 'standard',
-          theme: theme === 'dark' ? 'filled_black' : 'outline',
+          theme: 'filled_black',
           size: 'large',
           shape: 'pill',
           text,
@@ -126,7 +123,7 @@ export default function GoogleSignInButton({ onCredential, text = 'continue_with
     return () => {
       cancelled = true;
     };
-  }, [clientId, text, theme]);
+  }, [clientId, text]);
 
   if (!clientId) return null;
 

@@ -5,7 +5,11 @@ import type { ResearchThread } from '@/api/chat';
 /** The one word that marks a thread as something the sources leave open or disagree on. */
 const KIND_WORD = { gap: 'Gap', tension: 'Tension' } as const;
 
-function ThreadRow({ thread, disabled, onAsk }: { thread: ResearchThread; disabled: boolean; onAsk: (question: string) => void }) {
+function ThreadRow({
+  thread,
+  disabled,
+  onAsk,
+}: Readonly<{ thread: ResearchThread; disabled: boolean; onAsk: (question: string) => void }>) {
   const noteId = useId();
   const word = thread.kind !== 'deeper' && thread.text ? KIND_WORD[thread.kind] : null;
   return (
@@ -45,11 +49,11 @@ export function ResearchThreads({
   threads,
   disabled,
   onAsk,
-}: {
+}: Readonly<{
   threads: ResearchThread[];
   disabled: boolean;
   onAsk: (question: string) => void;
-}) {
+}>) {
   if (threads.length === 0) return null;
   return (
     <section aria-label="Open threads">

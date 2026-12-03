@@ -69,20 +69,18 @@ export function CitationCard({
   extras,
   refs,
   sourcesById,
-  isLight,
   onHoverSource,
   onSelectSource,
-}: {
+}: Readonly<{
   proseRef: RefObject<HTMLElement | null>;
   /** The rendered answer text; its circles are collected again whenever it changes. */
   content: string;
   extras?: AnswerExtras | null;
   refs: ReferencedSourceItem[];
   sourcesById: Map<string, Source>;
-  isLight: boolean;
   onHoverSource: (id: string | null) => void;
   onSelectSource: (id: string) => void;
-}) {
+}>) {
   const cardId = useId();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [marks, setMarks] = useState<Mark[]>([]);
@@ -125,7 +123,7 @@ export function CitationCard({
   // The circle whose card is open is filled and its sentence washed
   useEffect(() => {
     marks.forEach(({ el, citation, claimEl }, i) => {
-      const title = refs.find((r) => r.displayIndex === citation)?.sourceTitle;
+      const title = refs.find((r) => (r.citationIndices ? r.citationIndices.includes(citation) : r.displayIndex === citation))?.sourceTitle;
       const open = i === active;
       el.classList.toggle('is-active', open);
       el.setAttribute('aria-haspopup', 'dialog');
@@ -145,7 +143,11 @@ export function CitationCard({
       return el ? marks.findIndex((m) => m.el === el) : -1;
     };
     const sourceIdOf = (index: number) => {
-      const id = refs.find((r) => r.displayIndex === marks[index]?.citation)?.sourceId;
+      const citation = marks[index]?.citation;
+      const id =
+        citation !== undefined
+          ? refs.find((r) => (r.citationIndices ? r.citationIndices.includes(citation) : r.displayIndex === citation))?.sourceId
+          : undefined;
       return id && sourcesById.has(id) ? id : null;
     };
     const enter = (e: Event) => {
@@ -215,7 +217,7 @@ export function CitationCard({
     onHoverSource(null);
   };
 
-  const ref = refs.find((r) => r.displayIndex === mark.citation);
+  const ref = refs.find((r) => (r.citationIndices ? r.citationIndices.includes(mark.citation) : r.displayIndex === mark.citation));
   const source = ref?.sourceId ? sourcesById.get(ref.sourceId) : undefined;
   const passage = passageFor(mark, extras, ref);
   const title = ref?.sourceTitle ?? `Source ${mark.citation}`;
@@ -223,7 +225,7 @@ export function CitationCard({
   const where = host || (passage?.chunkIndex !== undefined ? `passage ${passage.chunkIndex + 1}` : '');
   const kind = kindOf(ref, source);
   const KindIcon = kind === 'graph' ? Network : KIND_ICON[kind];
-  const color = kindColor(kind === 'graph' ? 'web' : kind, isLight);
+  const color = kindColor(kind === 'graph' ? 'web' : kind);
   const noPassage =
     kind === 'graph'
       ? 'This comes from the links between concepts on your knowledge map, not from one passage.'

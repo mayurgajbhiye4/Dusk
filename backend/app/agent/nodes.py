@@ -4,13 +4,11 @@ Retrieval pipeline per question:
   1. Knowledge graph (Neo4j): entities matching the question in the user's own documents, their
      related entities, and the documents linked to them.
   2. Library RAG (pgvector): semantic + keyword candidates across the user's library, boosted when
-     the source is attached to the session or linked through the graph, then filtered by relevance.
+     the source is attached to the session or linked through the graph, filtered by relevance, and
+     reranked with the local cross-encoder before capping per source and in total.
   3. Evidence check (agentic corrective RAG): an LLM grades what was found, sets aside off-topic sources,
-     and either answers or picks the next search (library or web) with up to CHAT_MAX_SEARCH_QUERIES
-     queries of its own, up to CHAT_MAX_RETRIEVAL_RETRIES times. Code keeps the guardrails: the budget,
-     no repeated searches, and the web only when it is configured.
-  4. Web (Tavily): searched when the grader picks it, and once more as a top-up when the budget runs out
-     and the web hasn't been searched yet. Also runs up front when the user asks for it.
+     and either answers or retries the library with up to CHAT_MAX_SEARCH_QUERIES queries of its own,
+     up to CHAT_MAX_RETRIEVAL_RETRIES times. Code keeps the guardrails: the budget and no repeated searches.
 Every piece of evidence becomes a numbered source the answer must cite.
 """
 
@@ -36,8 +34,8 @@ from app.retrieval.keywords import (
     keyword_overlap,
     keyword_pattern,
 )
+from app.retrieval.reranker import rerank_probability, reranker
 from app.services.embedding_service import EmbeddingUnavailable, generate_embeddings
-from app.tools.web_search import WebSearchTool
 
 # Initialize LLM
 llm = ChatGoogleGenerativeAI(
@@ -47,9 +45,7 @@ llm = ChatGoogleGenerativeAI(
 )
 # Grades evidence and rewrites queries. Its runs are tagged so chat streaming never shows its output.
 grader_llm = ChatGoogleGenerativeAI(
-    model=settings.LLM_MODEL,
-    google_api_key=settings.GEMINI_API_KEY,
-    temperature=0,
+    **settings.aux_llm_kwargs,
     max_output_tokens=1024,
 )
 GRADER_TAG = "evidence_grader"
@@ -57,8 +53,8 @@ GRADER_TAG = "evidence_grader"
 # Follow-ups shorter than this are retrieved together with the previous question,
 # so "what about its limitations?" still finds the right sources.
 FOLLOW_UP_MAX_WORDS = 12
-# Below this, a message is treated as conversational and never triggers an automatic web search.
-AUTO_WEB_SEARCH_MIN_WORDS = 4
+# Below this, a message is treated as conversational and skips evidence grading / retries.
+MIN_RESEARCH_WORDS = 4
 # Candidates pulled from each retrieval channel before relevance filtering
 VECTOR_CANDIDATES = 24
 KEYWORD_CANDIDATES = 12
@@ -104,7 +100,7 @@ def _retrieval_query(messages, question: str | None = None) -> str:
     if not query or len(query.split()) >= FOLLOW_UP_MAX_WORDS:
         return query
     previous = next((m for m in reversed(messages[:-1]) if isinstance(m, HumanMessage)), None)
-    if previous is None or len(_message_text(previous).split()) < AUTO_WEB_SEARCH_MIN_WORDS:
+    if previous is None or len(_message_text(previous).split()) < MIN_RESEARCH_WORDS:
         return query  # Small talk like "hi" gives a follow-up no useful context
     return f"{_message_text(previous)}\n{query}"
 
@@ -286,15 +282,22 @@ def _is_relevant(
     )
 
 
-def select_relevant_chunks(
+def _retrieved_via(in_session: bool, via_graph: bool) -> str:
+    if in_session:
+        return "session"
+    if via_graph:
+        return "graph"
+    return "library"
+
+
+def _score_relevant_chunks(
     candidates: list[dict],
     keywords: list[str],
     session_source_ids: set[str],
     graph_sources: dict[str, list[str]],
     keyword_weights: dict[str, float] | None = None,
 ) -> list[dict]:
-    """Score, filter and diversify library chunks. Only relevant chunks survive, so an empty result
-    means "the library doesn't cover this" and triggers the web fallback."""
+    """Score and filter library chunks without capping, sorted best-first."""
     scored = []
     for chunk in candidates:
         sid = chunk["source_id"]
@@ -319,13 +322,67 @@ def select_relevant_chunks(
                 **chunk,
                 "score": round(score, 4),
                 "keyword_overlap": round(overlap, 3),
-                "retrieved_via": "session" if in_session else "graph" if via_graph else "library",
+                "retrieved_via": _retrieved_via(in_session, via_graph),
                 "matched_entities": graph_sources.get(sid, []),
             }
         )
 
     scored.sort(key=lambda c: c["score"], reverse=True)
-    return _diversify(scored)
+    return scored
+
+
+def select_relevant_chunks(
+    candidates: list[dict],
+    keywords: list[str],
+    session_source_ids: set[str],
+    graph_sources: dict[str, list[str]],
+    keyword_weights: dict[str, float] | None = None,
+) -> list[dict]:
+    """Score, filter and diversify library chunks. Only relevant chunks survive, so an empty result
+    means the library doesn't cover this."""
+    return _diversify(
+        _score_relevant_chunks(
+            candidates,
+            keywords,
+            session_source_ids,
+            graph_sources,
+            keyword_weights,
+        )
+    )
+
+
+def apply_rerank_scores(scored: list[dict], raw_scores: list[float]) -> list[dict]:
+    """Blend sigmoid-normalized cross-encoder probabilities into Stage-1 scores while preserving boosts."""
+    weight = max(0.0, min(1.0, settings.RAG_RERANK_WEIGHT))
+    reranked = []
+    for chunk, logit in zip(scored, raw_scores, strict=False):
+        prob = rerank_probability(logit)
+        base_score = float(chunk.get("similarity", 0.0)) + KEYWORD_WEIGHT * float(
+            chunk.get("keyword_overlap", 0.0)
+        )
+        boost = float(chunk.get("score", base_score)) - base_score
+        blended = (1.0 - weight) * base_score + weight * prob + boost
+        reranked.append(
+            {
+                **chunk,
+                "score": round(blended, 4),
+                "rerank_score": round(prob, 4),
+            }
+        )
+    reranked.sort(key=lambda c: c["score"], reverse=True)
+    return reranked
+
+
+async def _rerank_chunks(query: str, scored: list[dict]) -> list[dict]:
+    """Cross-encoder rerank the top Stage-1 relevant candidates off the event loop; falls back gracefully."""
+    if not settings.RAG_RERANK_ENABLED or len(scored) <= 1:
+        return scored
+    pool = scored[: settings.RAG_RERANK_CANDIDATES]
+    texts = [f"{c.get('source_title', '')}\n{c.get('content', '')}".strip() for c in pool]
+    raw_scores = await asyncio.to_thread(reranker.score_texts, query, texts)
+    if raw_scores is None or len(raw_scores) != len(pool):
+        return scored
+    return apply_rerank_scores(pool, raw_scores)
 
 
 def _diversify(ranked: list[dict]) -> list[dict]:
@@ -397,13 +454,104 @@ async def _library_search(
         session_source_uuids,
         want_intro=any(hint in query.lower() for hint in SUMMARY_HINTS),
     )
-    return select_relevant_chunks(
+    scored = _score_relevant_chunks(
         list(candidates.values()),
         keywords,
         {str(u) for u in session_source_uuids},
         graph_sources,
         await _keyword_weights(db, user_uuid, keywords),
     )
+    reranked = await _rerank_chunks(query, scored)
+    return _diversify(reranked)
+
+
+async def _collect_graph_evidence(
+    queries: list[str], user_id: str | None
+) -> tuple[dict, list[dict[str, list[str]]]]:
+    graph_evidence: dict = {"entities": [], "memories": []}
+    graph_by_query: list[dict[str, list[str]]] = []
+    for query in queries:
+        evidence, graph_sources = await _graph_retrieval(query, user_id)
+        if not graph_evidence.get("entities"):
+            graph_evidence = evidence
+        graph_by_query.append(graph_sources)
+    return graph_evidence, graph_by_query
+
+
+async def _embed_queries(queries: list[str], user_id: str | None) -> list[str]:
+    try:
+        vectors = await generate_embeddings(queries, user_id=str(user_id))
+        return ["[" + ",".join(map(str, v)) + "]" for v in vectors]
+    except EmbeddingUnavailable as e:
+        # Stored vectors are Gemini's, so there's no meaningful library search without embeddings
+        print(f"Embedding model unavailable, skipping library search: {e}")
+        return []
+
+
+async def _has_searchable_content(db: AsyncSession, user_uuid: uuid.UUID) -> bool:
+    """Fast check so empty libraries/memories don't burn a Gemini embedding call."""
+    if not hasattr(db, "execute"):
+        return True
+    res = await db.execute(
+        text("""
+            SELECT (
+                EXISTS (
+                    SELECT 1 FROM source_chunks sc
+                    JOIN sources s ON sc.source_id = s.id
+                    WHERE s.user_id = :user_id AND sc.embedding IS NOT NULL
+                )
+                OR EXISTS (
+                    SELECT 1 FROM session_memories sm
+                    JOIN research_sessions rs ON sm.session_id = rs.id
+                    WHERE rs.user_id = :user_id
+                )
+            ) AS has_content
+        """),
+        {"user_id": user_uuid},
+    )
+    return bool(res.scalar())
+
+
+async def _retrieve_library_and_memories(
+    db: AsyncSession,
+    user_id: str | None,
+    user_uuid: uuid.UUID,
+    session_uuid: uuid.UUID | None,
+    queries: list[str],
+    session_source_uuids: list[uuid.UUID],
+    graph_by_query: list[dict[str, list[str]]],
+    chunks: list[dict],
+    rejected: list[str],
+) -> tuple[list[dict], list[int], list]:
+    found = [0] * len(queries)
+    retrieved_memories: list = []
+    rejected_set = set(rejected)
+    try:
+        if not await _has_searchable_content(db, user_uuid):
+            return chunks, found, retrieved_memories
+        embeddings = await _embed_queries(queries, user_id)
+        if embeddings:
+            from app.services.memory_service import retrieve_session_memories
+
+            retrieved_memories = await retrieve_session_memories(
+                db=db,
+                session_id=session_uuid,
+                query=queries[0],
+                user_id=user_uuid,
+                query_embedding_str=embeddings[0],
+                limit=3,
+            )
+        # One session, so the queries run one after another
+        for i, (query, embedding) in enumerate(zip(queries, embeddings, strict=False)):
+            new = await _library_search(
+                db, user_uuid, query, embedding, session_source_uuids, graph_by_query[i]
+            )
+            new = [c for c in new if _source_key(c) not in rejected_set]
+            found[i] = len(new)
+            chunks = merge_chunks(chunks, new, rejected)
+    except Exception as e:
+        print(f"Error retrieving library chunks or memories: {e}")
+    return chunks, found, retrieved_memories
 
 
 async def retrieve_node(state: ResearchChatState, config: RunnableConfig | None = None) -> dict:
@@ -423,48 +571,23 @@ async def retrieve_node(state: ResearchChatState, config: RunnableConfig | None 
     session_source_uuids = [u for u in (_as_uuid(s) for s in state.get("source_ids", [])) if u]
     rejected = state.get("rejected") or []
 
-    graph_evidence: dict = {"entities": [], "memories": []}
-    graph_by_query = []
-    for query in queries:
-        evidence, graph_sources = await _graph_retrieval(query, user_id)
-        if not graph_evidence.get("entities"):
-            graph_evidence = evidence
-        graph_by_query.append(graph_sources)
+    graph_evidence, graph_by_query = await _collect_graph_evidence(queries, user_id)
 
     chunks = state.get("retrieved_chunks") or []
     found = [0] * len(queries)
     retrieved_memories: list = []
     if db is not None and user_uuid is not None:
-        try:
-            try:
-                vectors = await generate_embeddings(queries, user_id=str(user_id))
-                embeddings = ["[" + ",".join(map(str, v)) + "]" for v in vectors]
-            except EmbeddingUnavailable as e:
-                # Stored vectors are Gemini's, so there's no meaningful library search; the web fallback answers
-                print(f"Embedding model unavailable, skipping library search: {e}")
-                embeddings = []
-
-            if embeddings:
-                from app.services.memory_service import retrieve_session_memories
-
-                retrieved_memories = await retrieve_session_memories(
-                    db=db,
-                    session_id=session_uuid,
-                    query=queries[0],
-                    user_id=user_uuid,
-                    query_embedding_str=embeddings[0],
-                    limit=3,
-                )
-            # One session, so the queries run one after another
-            for i, (query, embedding) in enumerate(zip(queries, embeddings, strict=False)):
-                new = await _library_search(
-                    db, user_uuid, query, embedding, session_source_uuids, graph_by_query[i]
-                )
-                new = [c for c in new if _source_key(c) not in set(rejected)]
-                found[i] = len(new)
-                chunks = merge_chunks(chunks, new, rejected)
-        except Exception as e:
-            print(f"Error retrieving library chunks or memories: {e}")
+        chunks, found, retrieved_memories = await _retrieve_library_and_memories(
+            db,
+            user_id,
+            user_uuid,
+            session_uuid,
+            queries,
+            session_source_uuids,
+            graph_by_query,
+            chunks,
+            rejected,
+        )
 
     # On a retry, keep the evidence earlier attempts found
     if not graph_evidence.get("entities") and (state.get("graph_evidence") or {}).get("entities"):
@@ -483,62 +606,8 @@ async def retrieve_node(state: ResearchChatState, config: RunnableConfig | None 
     }
 
 
-async def _web_search(query: str) -> list[dict]:
-    try:
-        results = await WebSearchTool().search(
-            query=query,
-            max_results=settings.MAX_RESULTS_PER_SEARCH,
-            allow_fallback=False,
-            search_depth="advanced",
-        )
-    except Exception as e:
-        print(f"Web search failed: {e}")
-        results = []
-    return [r for r in results if r.get("url") and r.get("snippet")]
-
-
-async def web_search_node(state: ResearchChatState) -> dict:
-    """Search the live web (Tavily) for each planned query. Never returns placeholder results."""
-    queries = _search_queries(state)
-    if not queries:
-        return {"web_search_results": []}
-    found_per_query = await asyncio.gather(*(_web_search(q) for q in queries))
-
-    # On a retry, keep earlier results and add only new pages (never ones the evidence check set aside)
-    previous = state.get("web_search_results") or []
-    seen = {r["url"] for r in previous} | set(state.get("rejected") or [])
-    merged = list(previous)
-    for found in found_per_query:
-        for result in found:
-            if result["url"] not in seen:
-                seen.add(result["url"])
-                merged.append(result)
-    return {
-        "web_search_results": merged,
-        "searched": [
-            *state.get("searched", []),
-            *(
-                {"source": "web", "query": q, "found": len(f)}
-                for q, f in zip(queries, found_per_query, strict=False)
-            ),
-        ],
-    }
-
-
-def should_search_web(state: ResearchChatState) -> str:
-    """Search the web up front only when the user asked to; otherwise the evidence check decides.
-    "generate" means: go on to the evidence check, which leads to the answer."""
-    if (
-        WebSearchTool.is_configured()
-        and state.get("needs_web_search")
-        and not state.get("retrieval_attempts")
-    ):
-        return "web_search"
-    return "generate"
-
-
 # ---------------------------------------------------------------------------
-# Evidence check, query rewriting & source switching
+# Evidence check & query rewriting
 # ---------------------------------------------------------------------------
 GRADER_PROMPT = """You are the evidence check of a research assistant. Before the answer is written, you judge the retrieved evidence and decide what happens next.
 
@@ -554,26 +623,24 @@ EVIDENCE FOUND (numbered sources):
 SEARCH TOOLS YOU CAN USE NEXT:
 <<tools>>
 
-1. Judge only the evidence above, not your own knowledge. It is sufficient when a grounded, useful answer to the core of the latest message can be written from it with specific facts. The answer may synthesize across sources: the evidence need not state the answer verbatim, use the question's wording, match a requested format such as a "top 5" list, or cover every detail. Evidence that is off-topic, only tangential, covers just a minor part of the question, or is clearly outdated for a question about recent developments is insufficient.
-2. List in "drop" the numbers of LIBRARY or WEB sources that are off-topic for the question and would only add noise to the answer. Never drop a source that is even partly relevant, and never drop the KNOWLEDGE GRAPH source.
+1. Judge only the evidence above, not your own knowledge. It is sufficient when a grounded, useful answer to the core of the latest message can be written from it with specific facts. The answer may synthesize across sources: the evidence need not state the answer verbatim, use the question's wording, match a requested format such as a "top 5" list, or cover every detail. Evidence that is off-topic, only tangential, or covers just a minor part of the question is insufficient.
+2. List in "drop" the numbers of LIBRARY sources that are off-topic for the question and would only add noise to the answer. Never drop a source that is even partly relevant, and never drop the KNOWLEDGE GRAPH source.
 3. Choose the next action:
-   - "answer": the evidence is sufficient, or no search could plausibly find better evidence.
+   - "answer": the evidence is sufficient, or no library search could plausibly find better evidence.
    - "library": the user's own documents probably cover what's missing (their papers, notes, videos, repositories).
-   - "web": what's missing is recent, public or general information the user's documents are unlikely to hold.
    Only choose a tool listed above.
-4. For "library" or "web", write 1 to <<max_queries>> search queries for that tool: standalone (resolve pronouns and references from the conversation), specific, built on key terms, names and likely synonyms, and different from the searches already run. Use several queries only when the question has distinct parts; otherwise one.
+4. For "library", write 1 to <<max_queries>> search queries: standalone (resolve pronouns and references from the conversation), specific, built on key terms, names and likely synonyms, and different from the searches already run. Use several queries only when the question has distinct parts; otherwise one.
 
 Reply with JSON only, no prose:
-{"sufficient": true or false, "reason": "<one short sentence>", "action": "answer" | "library" | "web", "queries": ["<query>", ...], "drop": [<source numbers>]}"""
+{"sufficient": true or false, "reason": "<one short sentence>", "action": "answer" | "library", "queries": ["<query>", ...], "drop": [<source numbers>]}"""
 
 # Roomy enough for every excerpt of a source: the grader can't judge evidence it isn't shown
 GRADER_SOURCE_CHARS = 4000
 GRADER_MAX_SOURCES = 10
 GRADER_HISTORY_MESSAGES = 4
-ACTIONS = ("answer", "library", "web")
+ACTIONS = ("answer", "library")
 TOOL_NOTES = {
     "library": "- library: the user's own documents and knowledge graph",
-    "web": "- web: live web search",
 }
 
 
@@ -628,7 +695,7 @@ def parse_verdict(text_reply: str) -> dict | None:
 
 
 def _available_tools() -> list[str]:
-    return ["library", "web"] if WebSearchTool.is_configured() else ["library"]
+    return ["library"]
 
 
 def _grader_sources(state: ResearchChatState) -> list[dict]:
@@ -636,7 +703,6 @@ def _grader_sources(state: ResearchChatState) -> list[dict]:
     return build_numbered_sources(
         state.get("retrieved_chunks", []),
         state.get("graph_evidence") or {},
-        state.get("web_search_results", []),
     )[:GRADER_MAX_SOURCES]
 
 
@@ -681,7 +747,7 @@ def plan_queries(state: ResearchChatState, verdict: dict, source: str) -> list[s
 
 
 def refine_evidence(state: ResearchChatState, drop: list[int]) -> dict:
-    """Knowledge refinement: remove the library sources and web pages the grader marked off-topic.
+    """Knowledge refinement: remove the library sources the grader marked off-topic.
     Returns the state update ({} when nothing is dropped)."""
     sources = _grader_sources(state)
     keys = set()
@@ -691,8 +757,6 @@ def refine_evidence(state: ResearchChatState, drop: list[int]) -> dict:
         src = sources[n - 1]
         if src["kind"] == "library" and src["chunks"]:
             keys.add(_source_key(src["chunks"][0]))
-        elif src["kind"] == "web" and src.get("canonical_uri"):
-            keys.add(src["canonical_uri"])
     if not keys:
         return {}
     earlier = state.get("rejected") or []
@@ -700,58 +764,56 @@ def refine_evidence(state: ResearchChatState, drop: list[int]) -> dict:
         "retrieved_chunks": [
             c for c in state.get("retrieved_chunks", []) if _source_key(c) not in keys
         ],
-        "web_search_results": [
-            r for r in state.get("web_search_results", []) if r.get("url") not in keys
-        ],
         "rejected": [*earlier, *sorted(keys - set(earlier))],
     }
 
 
 def _has_evidence(state: ResearchChatState) -> bool:
     return bool(
-        state.get("retrieved_chunks")
-        or state.get("web_search_results")
-        or format_graph_facts(state.get("graph_evidence") or {})
+        state.get("retrieved_chunks") or format_graph_facts(state.get("graph_evidence") or {})
     )
 
 
-def _web_already_searched(state: ResearchChatState) -> bool:
-    return any(s["source"] == "web" for s in state.get("searched", []))
-
-
-def _web_fallback(state: ResearchChatState) -> dict:
-    """The last step when no planned search is left: one web search, unless it already ran or isn't available."""
-    use_web = WebSearchTool.is_configured() and not _web_already_searched(state)
-    return {"next_source": "web" if use_web else None, "search_queries": [], "search_query": None}
-
-
 def next_search(state: ResearchChatState, verdict: dict) -> dict:
-    """The grader's chosen search, within the guardrails: only available tools, never a repeated query.
-    When the chosen tool has nothing new to run, the other one is tried; {} means answer now."""
+    """The grader's chosen library search, within the guardrails: never a repeated query.
+    {} means answer now."""
     if verdict["action"] == "answer":
         return {}
-    tools = _available_tools()
-    order = [verdict["action"], *(t for t in ("library", "web") if t != verdict["action"])]
-    for source in (t for t in order if t in tools):
-        queries = plan_queries(state, verdict, source)
-        if queries:
-            return {"next_source": source, "search_queries": queries, "search_query": queries[0]}
+    queries = plan_queries(state, verdict, "library")
+    if queries:
+        return {"next_source": "library", "search_queries": queries, "search_query": queries[0]}
     return {}
 
 
+def _is_strong_first_pass(chunks: list[dict]) -> bool:
+    """True when first-pass retrieval already returned high-confidence evidence."""
+    if not chunks:
+        return False
+    top = chunks[0]
+    sim = float(top.get("similarity") or 0.0)
+    overlap = float(top.get("keyword_overlap") or 0.0)
+    rerank_score = top.get("rerank_score")
+    if rerank_score is not None and float(rerank_score) < 0.35:
+        return False
+    return sim >= settings.RAG_STRONG_SIMILARITY and overlap >= settings.RAG_MIN_BAND_COVERAGE
+
+
 async def evaluate_evidence_node(state: ResearchChatState) -> dict:
-    """Grade the evidence, set aside off-topic sources, then answer or run the search the grader picks."""
+    """Grade the evidence, set aside off-topic sources, then answer or retry the library."""
     proceed = {"next_source": None, "search_queries": [], "search_query": None}
     attempts = state.get("retrieval_attempts", 0)
-    if len(_question(state).split()) < AUTO_WEB_SEARCH_MIN_WORDS:
+    if len(_question(state).split()) < MIN_RESEARCH_WORDS:
         return proceed
-    first_pass_hit = attempts == 0 and bool(state.get("retrieved_chunks"))
+    chunks = state.get("retrieved_chunks") or []
+    first_pass_hit = attempts == 0 and bool(chunks)
     if not settings.CHAT_EVIDENCE_GRADING:
-        return proceed if first_pass_hit else _web_fallback(state)
+        return proceed
     if first_pass_hit and not settings.CHAT_GRADE_FIRST_PASS:
         return proceed
+    if first_pass_hit and settings.CHAT_SKIP_STRONG_FIRST_PASS and _is_strong_first_pass(chunks):
+        return proceed
     if attempts >= settings.CHAT_MAX_RETRIEVAL_RETRIES:
-        return _web_fallback(state)
+        return proceed
 
     try:
         enforce_pipeline_rate_limit(
@@ -767,11 +829,10 @@ async def evaluate_evidence_node(state: ResearchChatState) -> dict:
         )
         verdict = parse_verdict(_message_text(reply))
     except Exception as e:
-        # Without a verdict there is no planned search, so go on to the web
         print(f"Evidence grading failed, skipping the planned search: {e}")
-        return _web_fallback(state)
+        return proceed
     if verdict is None:
-        return _web_fallback(state)
+        return proceed
 
     refined = refine_evidence(state, verdict["drop"])
     if refined and verdict["sufficient"] and not _has_evidence({**state, **refined}):
@@ -785,9 +846,7 @@ async def evaluate_evidence_node(state: ResearchChatState) -> dict:
 
 
 def route_after_evaluation(state: ResearchChatState) -> str:
-    return {"library": "retrieve", "web": "web_search"}.get(
-        state.get("next_source") or "", "generate"
-    )
+    return "retrieve" if state.get("next_source") == "library" else "generate"
 
 
 # ---------------------------------------------------------------------------
@@ -799,7 +858,6 @@ THE EVIDENCE YOU GET
 Numbered sources appear under RETRIEVED SOURCES. Each is labelled with its kind:
 - LIBRARY: excerpts from documents, videos or repositories the user added. The strongest evidence.
 - KNOWLEDGE GRAPH: entities and relationships extracted from the user's documents. Use it to connect ideas across sources; cite the underlying LIBRARY source as well when it is present.
-- WEB: live web search results with their URL. Prefer recent, primary, authoritative pages.
 
 ANSWER FORMAT (follow exactly)
 1. One paragraph: the direct answer in 2-3 plain sentences, at most 70 words, first sentence answering the question outright. Every sentence must carry a fact, a reason or a conclusion. No preamble, no restating the question, no hedging filler, no closing summary.
@@ -836,7 +894,13 @@ RESEARCH_SYSTEM_PROMPT = RESEARCH_SYSTEM_PROMPT.replace(
 
 MAX_RELATIONS_SHOWN = 3
 MAX_THREAD_TEXT_CHARS = 140
+MAX_SESSION_TITLE_CHARS = 42
 THREAD_KINDS = {"GAP": "gap", "TENSION": "tension", "DEEPER": "deeper"}
+
+SESSION_TITLE_NOTE = (
+    "\n\nFIRST TURN TITLE: Also write one line right after "
+    f"{FOLLOW_UPS_MARKER}: TITLE | <specific 3-6 word session title, max 40 chars, no quotes>."
+)
 
 
 def _clean_field(value: str) -> str:
@@ -877,6 +941,16 @@ def _parse_thread(kind: str, fields: list[str]) -> dict | None:
     return thread
 
 
+def _parse_thread_line(line: str, head_word: str, fields: list[str]) -> dict | None:
+    if head_word in THREAD_KINDS:
+        return _parse_thread(THREAD_KINDS[head_word], fields)
+    if not fields:
+        bare = _clean_field(line)
+        if bare.endswith("?") and len(bare) <= MAX_FOLLOW_UP_CHARS:
+            return {"kind": "deeper", "text": "", "question": bare}
+    return None
+
+
 def split_answer_extras(
     text: str, relations: list[dict] | None = None, limit: int | None = None
 ) -> tuple[str, list[dict], list[dict]]:
@@ -903,21 +977,35 @@ def split_answer_extras(
         if head_word == "REL":
             _parse_relation(fields, known, picked)
             continue
-        if head_word in THREAD_KINDS:
-            thread = _parse_thread(THREAD_KINDS[head_word], fields)
-        elif (
-            not fields
-            and (bare := _clean_field(line)).endswith("?")
-            and len(bare) <= MAX_FOLLOW_UP_CHARS
-        ):
-            thread = {"kind": "deeper", "text": "", "question": bare}
-        else:
-            thread = None
+        if head_word == "TITLE":
+            continue
+        thread = _parse_thread_line(line, head_word, fields)
         if not thread or thread["question"].lower() in seen or len(threads) >= limit:
             continue
         seen.add(thread["question"].lower())
         threads.append(thread)
     return answer, picked, threads
+
+
+def extract_session_title(text: str) -> str | None:
+    """Extract an optional `TITLE | <title>` line from the FOLLOW_UPS_MARKER trailer."""
+    at = text.find(FOLLOW_UPS_MARKER)
+    if at < 0:
+        return None
+    tail = text[at + len(FOLLOW_UPS_MARKER) :]
+    for line in tail.splitlines():
+        line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip()
+        if not line:
+            continue
+        head, *fields = [f.strip() for f in line.split("|")]
+        if _clean_field(head).upper() == "TITLE" and fields:
+            title = _clean_field(fields[0]).strip(" .:-")
+            if not title:
+                return None
+            if len(title) > MAX_SESSION_TITLE_CHARS:
+                title = title[:MAX_SESSION_TITLE_CHARS].rsplit(" ", 1)[0].strip()
+            return title or None
+    return None
 
 
 def split_follow_ups(text: str, limit: int | None = None) -> tuple[str, list[str]]:
@@ -927,13 +1015,9 @@ def split_follow_ups(text: str, limit: int | None = None) -> tuple[str, list[str
 
 
 NO_CONTEXT_NOTE = (
-    "\n\nNo library sources, knowledge graph facts, or web results were found for this message. Answer from general "
-    "knowledge in the same format, without any citation markers."
-)
-
-WEB_TOP_UP_NOTE = (
-    "\n\nBoth LIBRARY and WEB sources are provided. Write one combined answer: build on the library sources and use "
-    "the web sources to fill what they leave out, citing each claim to the source it came from."
+    "\n\nNo library sources or knowledge graph facts were found for this message. If it is brief small talk, "
+    "reply briefly in plain text without citations. Otherwise, state plainly that this is not covered in the "
+    "current library or knowledge graph, without inventing facts or adding citation markers."
 )
 
 RETRY_NOTE = (
@@ -942,13 +1026,11 @@ RETRY_NOTE = (
     "state what is missing in one short bullet rather than filling the gap with uncited claims."
 )
 
-KIND_LABEL = {"library": "LIBRARY", "graph": "KNOWLEDGE GRAPH", "web": "WEB"}
+KIND_LABEL = {"library": "LIBRARY", "graph": "KNOWLEDGE GRAPH"}
 
 
-def build_numbered_sources(
-    chunks: list[dict], graph_evidence: dict | None, web_results: list[dict]
-) -> list[dict]:
-    """Library sources first (grouped by document), then the knowledge graph, then web results."""
+def build_numbered_sources(chunks: list[dict], graph_evidence: dict | None) -> list[dict]:
+    """Library sources first (grouped by document), then the knowledge graph."""
     sources_map: dict[str, dict] = {}
     for chunk in chunks:
         sid = str(chunk.get("source_id") or chunk.get("source_title", "Document"))
@@ -981,20 +1063,6 @@ def build_numbered_sources(
                 "chunks": [{"content": graph_facts, "chunk_index": 0}],
             }
         )
-
-    for result in web_results:
-        sources.append(
-            {
-                "kind": "web",
-                "source_id": None,
-                "source_title": result.get("title") or "Web result",
-                "canonical_uri": result.get("url"),
-                "source_type": "web",
-                "retrieved_via": "web",
-                "matched_entities": [],
-                "chunks": [{"content": (result.get("snippet") or "")[:1500], "chunk_index": 0}],
-            }
-        )
     return sources
 
 
@@ -1008,17 +1076,12 @@ def _format_source_block(index: int, src: dict) -> str:
     return header + "\n" + "\n\n".join(excerpts)
 
 
-async def generate_node(state: ResearchChatState) -> dict:
-    """Generate the final, cited response from library, graph and web evidence."""
-    messages = state.get("messages", [])
-    chunks = state.get("retrieved_chunks", [])
-    web_results = state.get("web_search_results", [])
-    graph_evidence = state.get("graph_evidence") or {}
-    session_memories = state.get("session_memories", [])
-    user_id = state.get("user_id")
-
-    sources_list = build_numbered_sources(chunks, graph_evidence, web_results)
-
+def _build_system_prompt(
+    state: ResearchChatState,
+    sources_list: list[dict],
+    graph_evidence: dict,
+    session_memories: list[dict],
+) -> str:
     context_sections = []
     user_context = [f"- {m}" for m in graph_evidence.get("memories", [])]
     user_context += [f"- {m.get('content')}" for m in session_memories if m.get("content")]
@@ -1032,37 +1095,22 @@ async def generate_node(state: ResearchChatState) -> dict:
         context_sections.append("=== RETRIEVED SOURCES ===\n" + "\n\n---\n\n".join(blocks))
 
     system_prompt = RESEARCH_SYSTEM_PROMPT
-    if sources_list:
+    if context_sections:
         system_prompt += "\n\nPROVIDED CONTEXT:\n" + "\n\n".join(context_sections)
-        if web_results and chunks:
-            system_prompt += WEB_TOP_UP_NOTE
-        if state.get("retrieval_attempts"):
-            searches = "; ".join(f'{s["source"]} "{s["query"]}"' for s in state.get("searched", []))
-            system_prompt += RETRY_NOTE.replace("<<searches>>", searches)
-    else:
-        if context_sections:
-            system_prompt += "\n\nPROVIDED CONTEXT:\n" + "\n\n".join(context_sections)
+
+    if not sources_list:
         system_prompt += NO_CONTEXT_NOTE
+    elif state.get("retrieval_attempts"):
+        searches = "; ".join(f'{s["source"]} "{s["query"]}"' for s in state.get("searched", []))
+        system_prompt += RETRY_NOTE.replace("<<searches>>", searches)
 
-    # System prompt + recent conversation (chat_service already caps the history length)
-    llm_messages = [SystemMessage(content=system_prompt)]
-    llm_messages.extend(messages)
+    if state.get("needs_session_title"):
+        system_prompt += SESSION_TITLE_NOTE
+    return system_prompt
 
-    enforce_pipeline_rate_limit(
-        scope="pipeline:llm",
-        limit=settings.PIPELINE_LLM_RPM,
-        window=60,
-        identifier=user_id,
-        description="LangGraph research assistant synthesis LLM invocation",
-    )
 
-    response = await llm.ainvoke(llm_messages)
-    response_text, relations, threads = split_answer_extras(
-        _message_text(response), graph_evidence.get("relations")
-    )
-    follow_ups = [t["question"] for t in threads]
-
-    # Keep only sources the answer actually cites (by number, or by naming a library source)
+def _collect_actual_citations(response_text: str, sources_list: list[dict]) -> list[dict]:
+    """Keep only sources the answer actually cites (by number, or by naming a library source)."""
     cited_nums = {int(m) for m in re.findall(r"\[(\d+)\]", response_text)}
     lowered = response_text.lower()
     actual_citations = []
@@ -1088,6 +1136,42 @@ async def generate_node(state: ResearchChatState) -> dict:
                 "chunk_index": first_chunk.get("chunk_index", 0),
             }
         )
+    return actual_citations
+
+
+async def generate_node(state: ResearchChatState) -> dict:
+    """Generate the final, cited response from library and graph evidence."""
+    messages = state.get("messages", [])
+    chunks = state.get("retrieved_chunks", [])
+    graph_evidence = state.get("graph_evidence") or {}
+    session_memories = state.get("session_memories", [])
+    user_id = state.get("user_id")
+
+    sources_list = build_numbered_sources(chunks, graph_evidence)
+    system_prompt = _build_system_prompt(state, sources_list, graph_evidence, session_memories)
+
+    # System prompt + recent conversation (chat_service already caps the history length)
+    llm_messages = [SystemMessage(content=system_prompt)]
+    llm_messages.extend(messages)
+
+    enforce_pipeline_rate_limit(
+        scope="pipeline:llm",
+        limit=settings.PIPELINE_LLM_RPM,
+        window=60,
+        identifier=user_id,
+        description="LangGraph research assistant synthesis LLM invocation",
+    )
+
+    response = await llm.ainvoke(llm_messages)
+    raw_response_text = _message_text(response)
+    response_text, relations, threads = split_answer_extras(
+        raw_response_text, graph_evidence.get("relations")
+    )
+    session_title = (
+        extract_session_title(raw_response_text) if state.get("needs_session_title") else None
+    )
+    follow_ups = [t["question"] for t in threads]
+    actual_citations = _collect_actual_citations(response_text, sources_list)
 
     return {
         "messages": [AIMessage(content=response_text)],
@@ -1095,6 +1179,7 @@ async def generate_node(state: ResearchChatState) -> dict:
         "follow_ups": follow_ups,
         "relations": relations,
         "threads": threads,
+        "session_title": session_title,
         "evidence": select_evidence(response_text, sources_list),
         # The numbered source blocks the answer was grounded in, for RAGAS (app/evaluation)
         "contexts": [_format_source_block(i, src) for i, src in enumerate(sources_list, start=1)],

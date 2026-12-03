@@ -20,6 +20,7 @@ class SessionUpdate(BaseModel):
     status: SessionStatus | None = None
     source_policy: SourcePolicy | None = None
     session_summary: str | None = None
+    is_pinned: bool | None = None
 
 
 class SessionRead(BaseModel):
@@ -29,6 +30,7 @@ class SessionRead(BaseModel):
     status: SessionStatus
     source_policy: SourcePolicy
     session_summary: str | None = None
+    is_pinned: bool = False
     last_activity_at: datetime
     created_at: datetime
     updated_at: datetime

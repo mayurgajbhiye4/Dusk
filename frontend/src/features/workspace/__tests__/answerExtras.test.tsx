@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AnswerExtras, ChatMessage } from '@/api/chat';
 import MarkdownRenderer from '@/components/common/MarkdownRenderer';
-import { ThemeProvider } from '@/features/theme';
 import { claimKey, type ReferencedSourceItem } from '@/lib/citations';
 import { CitationCard } from '../copilot/answer/CitationCard';
 import { passageFor } from '../copilot/answer/citationPassage';
@@ -99,13 +98,11 @@ describe('ResearchThreads', () => {
 describe('RelationMap', () => {
   it('stays folded into one line until opened, then reads concept, relation, concept with its gloss', () => {
     render(
-      <ThemeProvider>
-        <RelationMap
-          relations={[{ id: 'R1', source: 'Depth', relationship: 'MEASURED_BY', target: 'Caller leverage', note: 'depth only means something to callers' }]}
-          findConcept={(label) => (label === 'Depth' ? { id: 'd', name: 'Depth', type: 'Concept' } : null)}
-          onFocusConcept={() => {}}
-        />
-      </ThemeProvider>
+      <RelationMap
+        relations={[{ id: 'R1', source: 'Depth', relationship: 'MEASURED_BY', target: 'Caller leverage', note: 'depth only means something to callers' }]}
+        findConcept={(label) => (label === 'Depth' ? { id: 'd', name: 'Depth', type: 'Concept' } : null)}
+        onFocusConcept={() => {}}
+      />
     );
     const fold = screen.getByRole('button', { name: '1 connection on your map' });
     expect(fold).toHaveAttribute('aria-expanded', 'false');
@@ -136,7 +133,7 @@ describe('CitationCard', () => {
   };
   const refs = [
     { key: 'a', displayIndex: 1, sourceId: 's1', sourceTitle: 'Design It Twice', sourceType: 'document', origin: 'library', matchedEntities: [], snippets: [], isExplicitlyCited: true },
-    { key: 'b', displayIndex: 2, sourceTitle: 'Seams article', url: 'https://www.example.org/seams', sourceType: 'web', origin: 'web', matchedEntities: [], snippets: [], isExplicitlyCited: true },
+    { key: 'b', displayIndex: 2, sourceTitle: 'Seams article', url: 'https://www.example.org/seams', sourceType: 'web', origin: 'library', matchedEntities: [], snippets: [], isExplicitlyCited: true },
     { key: 'c', displayIndex: 3, sourceTitle: 'Old notes', sourceType: 'document', origin: 'library', matchedEntities: [], snippets: ['A snippet saved with the citation.'], isExplicitlyCited: true },
   ] as ReferencedSourceItem[];
   const body = 'Depth is leverage [1]. Seams sit between modules [1][2].\n\n- Tests run fast [2].\n- Notes agree [3].';
@@ -154,7 +151,6 @@ describe('CitationCard', () => {
           extras={extras}
           refs={refs}
           sourcesById={new Map([['s1', { id: 's1', title: 'Design It Twice', source_type: 'pdf' } as never]])}
-          isLight={false}
           onHoverSource={onHoverSource}
           onSelectSource={onSelectSource}
         />
@@ -253,7 +249,7 @@ describe('CitationCard', () => {
           <div ref={proseRef}>
             <MarkdownRenderer content="Hello there." markClaims />
           </div>
-          <CitationCard proseRef={proseRef} content="Hello there." refs={[]} sourcesById={new Map()} isLight={false} onHoverSource={() => {}} onSelectSource={() => {}} />
+          <CitationCard proseRef={proseRef} content="Hello there." refs={[]} sourcesById={new Map()} onHoverSource={() => {}} onSelectSource={() => {}} />
         </>
       );
     }

@@ -57,7 +57,13 @@ class CapturingDB:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "path",
-    ["/api/v1/sources/?limit=101", "/api/v1/sources/?skip=-1", "/api/v1/sessions/?limit=0"],
+    [
+        "/api/v1/sources/?limit=101",
+        "/api/v1/sources/?skip=-1",
+        "/api/v1/sessions/?limit=0",
+        "/api/v1/knowledge/graphs?skip=-1",
+        "/api/v1/knowledge/graphs?limit=101",
+    ],
 )
 async def test_page_size_is_bounded(async_client: AsyncClient, signed_in, path):
     res = await async_client.get(path, headers=AUTH)
@@ -151,7 +157,8 @@ async def test_library_page_is_scoped_filtered_and_stably_ordered():
     sql = db.sql[-1]
     assert "sources.user_id =" in sql  # owner only
     # The search's wildcards are escaped, so a literal % or _ in it doesn't match everything
-    assert "50/%%/_off" in sql and "ESCAPE '/'" in sql
+    assert "50/%%/_off" in sql
+    assert "ESCAPE '/'" in sql
     assert "'github'" in sql
     assert "sources.id DESC" in sql
     assert "LIMIT 20 OFFSET 20" in sql
@@ -234,7 +241,140 @@ async def test_session_list_counts_sources_without_loading_them():
     [listed] = await session_service.get_user_sessions(db, USER.id, skip=0, limit=20)
     assert listed.source_count == 7
     sql = db.sql[-1]
-    assert "count(*)" in sql and "session_sources.session_id = research_sessions.id" in sql
+    assert "count(*)" in sql
+    assert "session_sources.session_id = research_sessions.id" in sql
     # One query, and no source columns in it
     assert len(db.sql) == 1
     assert "sources.title" not in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    ["/api/v1/sessions/?status=unknown", "/api/v1/sessions/?sort=random"],
+)
+async def test_unknown_session_filter_or_sort_is_rejected(
+    async_client: AsyncClient, signed_in, path
+):
+    res = await async_client.get(path, headers=AUTH)
+    assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_session_list_filters_and_sort_reach_the_service(
+    async_client: AsyncClient, signed_in, monkeypatch
+):
+    seen = {}
+
+    async def fake(db, user_id, **kwargs):
+        seen.update(kwargs, user_id=user_id)
+        return []
+
+    monkeypatch.setattr("app.api.v1.sessions.get_user_sessions", fake)
+    res = await async_client.get(
+        "/api/v1/sessions/?skip=20&limit=10&status=archived&sort=most_sources&pinned=true",
+        headers=AUTH,
+    )
+    assert res.status_code == 200
+    assert seen == {
+        "user_id": USER.id,
+        "skip": 20,
+        "limit": 10,
+        "status": "archived",
+        "sort": "most_sources",
+        "pinned": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_session_list_filters_by_pinned():
+    db = CapturingDB()
+    await session_service.get_user_sessions(db, USER.id, pinned=True)
+    sql = db.sql[-1]
+    assert "research_sessions.is_pinned IS true" in sql
+
+
+@pytest.mark.asyncio
+async def test_update_session_pin_toggles_without_bumping_last_activity(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.schemas.sessions import SessionUpdate
+
+    original_activity = datetime(2026, 1, 1, tzinfo=UTC)
+    fake_session = SimpleNamespace(
+        id=uuid.uuid4(),
+        user_id=USER.id,
+        title="Original",
+        session_summary=None,
+        status="active",
+        source_policy="source_first",
+        is_pinned=False,
+        last_activity_at=original_activity,
+        source_count=3,
+    )
+
+    async def fake_get_session(db, session_id, user_id):
+        return fake_session
+
+    class FakeDB:
+        def __init__(self):
+            self.committed = False
+            self.refreshed = False
+
+        async def commit(self):
+            self.committed = True
+
+        async def refresh(self, obj):
+            self.refreshed = True
+
+    monkeypatch.setattr(session_service, "get_session", fake_get_session)
+    db = FakeDB()
+    updated = await session_service.update_session(
+        db,
+        session_id=fake_session.id,
+        session_in=SessionUpdate(is_pinned=True),
+        user_id=USER.id,
+    )
+    assert updated is fake_session
+    assert fake_session.is_pinned is True
+    assert fake_session.last_activity_at == original_activity
+    assert fake_session.source_count == 3
+    assert db.committed and db.refreshed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_filter", "sort_key", "expected_where", "expected_order"),
+    [
+        (
+            "active",
+            "last_activity",
+            "research_sessions.status != 'archived'",
+            "research_sessions.last_activity_at DESC",
+        ),
+        (
+            "archived",
+            "newest",
+            "research_sessions.status = 'archived'",
+            "research_sessions.created_at DESC",
+        ),
+        ("all", "most_sources", None, "source_count DESC"),
+        (None, "title", None, "lower(research_sessions.title) ASC"),
+    ],
+)
+async def test_session_list_applies_status_filter_sort_and_offset(
+    status_filter, sort_key, expected_where, expected_order
+):
+    db = CapturingDB()
+    await session_service.get_user_sessions(
+        db, USER.id, skip=20, limit=10, status=status_filter, sort=sort_key
+    )
+    sql = db.sql[-1]
+    where_clause = sql.split("WHERE", 1)[1].split("ORDER BY", 1)[0]
+    assert "research_sessions.user_id =" in where_clause
+    if expected_where:
+        assert expected_where in where_clause
+    else:
+        assert "research_sessions.status" not in where_clause
+    assert expected_order in sql
+    assert "LIMIT 10 OFFSET 20" in sql

@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, Check, ChevronRight, Copy, Loader2, Maximize2, Minimize2, Network, Plus, RotateCw, Square, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction, type UIEvent } from 'react';
+import { ArrowUp, Check, ChevronRight, Copy, CornerDownRight, Loader2, Maximize2, Minimize2, Network, PanelRightClose, Plus, RotateCw, Square, X } from 'lucide-react';
 import type { AnswerExtras, ChatMessage, ResearchThread } from '@/api/chat';
 import type { Source } from '@/api/sources';
 import MarkdownRenderer from '@/components/common/MarkdownRenderer';
@@ -9,7 +9,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useTheme } from '@/features/theme';
 import { resolveReferencedSources, splitReferences, type RawCitation, type ReferencedSourceItem } from '@/lib/citations';
 import { introDelay } from '@/lib/motion';
 import { cn } from '@/lib/utils';
@@ -28,8 +27,10 @@ import { answerStage, traceSummary, traceToActivity, type ResearchActivityItem }
 import { useStarterQuestions } from './useStarterQuestions';
 import IngestStatus from './IngestStatus';
 import type { PendingSource } from '../useWorkspaceData';
+import { PANEL_HEADER, PANEL_TITLE } from '../workspaceLayout';
 
 type Chat = ReturnType<typeof useResearchChat>;
+type AddSourceAction = (typeof ADD_SOURCE_OPTIONS)[number]['action'];
 
 /** Text put into the prompt box from elsewhere (the map, a source). A new nonce applies it again. */
 export interface ComposerDraft {
@@ -40,33 +41,45 @@ export interface ComposerDraft {
 }
 
 // Each add-source button in the prompt box also drafts a matching question, unless one is already written
-const STARTER_PROMPTS: Record<(typeof ADD_SOURCE_OPTIONS)[number]['action'], string> = {
+const STARTER_PROMPTS: Record<AddSourceAction, string> = {
   youtube: 'Extract key insights, chapters, and fact-check arguments from this lecture video: ',
   github: 'Analyze repository architecture and summarize technical design tradeoffs: ',
   web: 'Synthesize the methodology and conclusions of this page or paper: ',
   file: 'Summarize the key points of the file I just added.',
 };
 
+interface IngestControls {
+  items: PendingSource[];
+  onRetry: (tempId: string) => void;
+  onDismiss: (tempId: string) => void;
+}
+
 interface CopilotChatProps {
   chat: Chat;
   sessionId: string | null;
+  /** Title of the active research session, shown in the center chat header & empty state. */
+  sessionTitle?: string;
+  /** Total number of sources in the active session, shown beside the composer like NotebookLM. */
+  sourceCount?: number;
   /**
-   * A new conversation with nothing sent yet: just the prompt box, with add-source buttons and suggested questions
-   * under it. The thread appears with the first message.
+   * A new conversation with nothing sent yet: centered greeting with suggested question cards and the composer.
+   * The thread appears with the first message.
    */
   promptBox: boolean;
   addSource: AddSourceApi;
   /** Sources being added (dropped on the globe or added elsewhere), shown above the composer as they're indexed. */
-  ingest: { items: PendingSource[]; onRetry: (tempId: string) => void; onDismiss: (tempId: string) => void };
+  ingest: IngestControls;
   /** Widens the window to full height, or brings it back to its usual size when `expanded`. */
   onToggleExpand?: () => void;
   expanded?: boolean;
   /** Closes the window; the top bar's Ask button brings it back. */
   onClose?: () => void;
+  /** Folds the chat's column to a rail beside the map, where it's a column of its own rather than a window. */
+  onMinimize?: () => void;
   draft: ComposerDraft | null;
+  /** The concept picked on the map; questions sent are about it, and a chip above the message box says so. */
   entityFocus: EntityFocus | null;
-  /** Where the map puts the picked concept's card: inside the message box, attached to what's being asked. */
-  conceptSlot?: (el: HTMLDivElement | null) => void;
+  onClearConcept: () => void;
   selectedSource: Source | null;
   onClearSource: () => void;
   sourcesById: Map<string, Source>;
@@ -84,89 +97,139 @@ function threadsOf(msg: ChatMessage): ResearchThread[] {
   return (msg.suggested_questions ?? []).map((question) => ({ kind: 'deeper' as const, text: '', question }));
 }
 
-export default function CopilotChat({
-  chat,
-  sessionId,
-  promptBox,
-  addSource,
-  ingest,
-  onToggleExpand,
-  expanded = false,
-  onClose,
-  draft,
-  entityFocus,
-  conceptSlot,
-  selectedSource,
-  onClearSource,
-  sourcesById,
-  onHoverSource,
-  onSelectSource,
-  findConcept,
-  onFocusConcept,
-}: CopilotChatProps) {
-  const { messages, status, step, activity, isLoadingHistory, send, stop, isRateLimited, cooldownSec } = chat;
-  const { theme } = useTheme();
-  const isLight = theme === 'light';
-  const starters = useStarterQuestions(promptBox);
-  const [input, setInput] = useState('');
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const pinnedRef = useRef(true);
-  const busy = status !== 'idle';
+function shouldApplyDraft(draft: ComposerDraft, input: string, drafted: string | null): boolean {
+  if (!draft.keepTyped) return true;
+  return input.trim() === '' || input === drafted;
+}
 
-  // "Ask Copilot" from the canvas or dock drops a prompt into the composer for the user to send.
-  // `drafted` is the text the last draft put in the box: while the box still holds exactly that, it's ours to replace
-  // or clear, and anything else is the user's own writing, which is left alone.
-  const [appliedDraft, setAppliedDraft] = useState<typeof draft>(null);
+function focusTextareaAtEnd(inputRef: RefObject<HTMLTextAreaElement>) {
+  const el = inputRef.current;
+  if (!el) return;
+  el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+}
+
+function fitTextareaHeight(el: HTMLTextAreaElement) {
+  if (!el.getClientRects().length) return;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+}
+
+function getComposerPlaceholder(
+  isRateLimited: boolean,
+  cooldownSec: number,
+  entityFocus: EntityFocus | null,
+  hasMessages: boolean
+): string {
+  if (isRateLimited) return `Ready again in ${cooldownSec}s`;
+  if (entityFocus) return `Ask about ${entityFocus.name}`;
+  return hasMessages ? 'Ask a follow-up…' : 'Ask a question or explore your sources…';
+}
+
+function buildSuggestions(entityFocus: EntityFocus | null, selectedSource: Source | null): string[] {
+  const list: string[] = [];
+  if (entityFocus) list.push(`Explain "${entityFocus.name}" using my sources`);
+  if (selectedSource) list.push(`Summarize "${getSourceTitle(selectedSource)}"`);
+  list.push(
+    'Where do my sources agree, and where do they disagree?',
+    'Which concepts connect the most sources?'
+  );
+  if (list.length < 4) list.push('Suggest a reading order for these sources');
+  return list.slice(0, 4);
+}
+
+function buildStarterQuestions(
+  entityFocus: EntityFocus | null,
+  selectedSource: Source | null,
+  baseQuestions: string[]
+): string[] {
+  const list: string[] = [];
+  if (entityFocus) list.push(`Explain "${entityFocus.name}" using my sources`);
+  if (selectedSource) list.push(`Summarize "${getSourceTitle(selectedSource)}"`);
+  return [...list, ...baseQuestions].slice(0, 5);
+}
+
+function formatOutgoingMessage(text: string, entityFocus: EntityFocus | null): string {
+  return entityFocus ? attachConcept(text, entityFocus.name) : text;
+}
+
+function nextPromptAfterAddSource(prev: string, action: AddSourceAction): string {
+  return prev.trim() ? prev : STARTER_PROMPTS[action];
+}
+
+// "Ask Copilot" from the canvas or dock drops a prompt into the composer for the user to send.
+// `drafted` is the text the last draft put in the box: while the box still holds exactly that, it's ours to replace
+// or clear, and anything else is the user's own writing, which is left alone.
+function useDraftSync(
+  draft: ComposerDraft | null,
+  entityFocus: EntityFocus | null,
+  input: string,
+  setInput: Dispatch<SetStateAction<string>>,
+  inputRef: RefObject<HTMLTextAreaElement>
+) {
+  const [appliedDraft, setAppliedDraft] = useState<ComposerDraft | null>(null);
   const [drafted, setDrafted] = useState<string | null>(null);
   if (draft && draft !== appliedDraft) {
     setAppliedDraft(draft);
-    const ownWriting = input.trim() !== '' && input !== drafted;
-    if (!draft.keepTyped || !ownWriting) {
+    if (shouldApplyDraft(draft, input, drafted)) {
       setInput(draft.text);
       setDrafted(draft.text);
     }
   }
+
   // Letting go of the concept takes back the question drafted about it
-  const [focusedId, setFocusedId] = useState(entityFocus?.id ?? null);
-  if ((entityFocus?.id ?? null) !== focusedId) {
-    setFocusedId(entityFocus?.id ?? null);
+  const nextFocusId = entityFocus?.id ?? null;
+  const [focusedId, setFocusedId] = useState(nextFocusId);
+  if (nextFocusId !== focusedId) {
+    setFocusedId(nextFocusId);
     if (!entityFocus && drafted !== null && input === drafted) {
       setInput('');
       setDrafted(null);
     }
   }
+
   useEffect(() => {
     if (!draft) return;
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    });
-  }, [draft]);
+    requestAnimationFrame(() => focusTextareaAtEnd(inputRef));
+  }, [draft, inputRef]);
+}
 
-  // The input grows with what's typed, up to 160px. A hidden window (closed or minimized) measures 0, so it's only
-  // measured while it shows, and again whenever it appears or changes width (the window being resized or expanded).
+// The input grows with what's typed, up to 160px. A hidden window (closed or minimized) measures 0, so it's only
+// measured while it shows, and again whenever it appears or changes width (the window being resized or expanded).
+function useAutoResizeTextarea(inputRef: RefObject<HTMLTextAreaElement>, input: string) {
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
-    const fit = () => {
-      if (!el.getClientRects().length) return;
-      el.style.height = 'auto';
-      el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-    };
-    fit();
+    fitTextareaHeight(el);
     let width = el.clientWidth;
     const ro = new ResizeObserver(() => {
       if (el.clientWidth === width) return;
       width = el.clientWidth;
-      fit();
+      fitTextareaHeight(el);
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [input]);
+  }, [inputRef, input]);
+}
+
+function useThreadAutoScroll({
+  sessionId,
+  hasThread,
+  messages,
+  status,
+  activity,
+  step,
+}: {
+  sessionId: string | null;
+  hasThread: boolean;
+  messages: ChatMessage[];
+  status: Chat['status'];
+  activity: Chat['activity'];
+  step: Chat['step'];
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pinnedRef = useRef(true);
 
   // Opening a chat starts at its latest message, whatever was scrolled to in the one before it.
   // Declared before the scroll effect below so the reset is in place when it runs.
@@ -182,7 +245,6 @@ export default function CopilotChat({
   // Research steps grow and animate in without any state change of their own, so follow the thread's height
   // itself: while pinned to the bottom, every growth keeps the newest step in view. The window is watched too, since
   // a chat loaded while minimized or closed measures 0 and has to land on its latest message once it shows.
-  const hasThread = !promptBox && !isLoadingHistory && messages.length > 0;
   useEffect(() => {
     const el = scrollRef.current;
     const content = contentRef.current;
@@ -195,77 +257,468 @@ export default function CopilotChat({
     return () => ro.disconnect();
   }, [hasThread]);
 
+  const pinToBottom = () => {
+    pinnedRef.current = true;
+  };
+
+  const handleScroll = (e: UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+
+  return { scrollRef, contentRef, pinToBottom, handleScroll };
+}
+
+export default function CopilotChat({
+  chat,
+  sessionId,
+  sessionTitle,
+  sourceCount = 0,
+  promptBox,
+  addSource,
+  ingest,
+  onToggleExpand,
+  expanded = false,
+  onClose,
+  onMinimize,
+  draft,
+  entityFocus,
+  onClearConcept,
+  selectedSource,
+  onClearSource,
+  sourcesById,
+  onHoverSource,
+  onSelectSource,
+  findConcept,
+  onFocusConcept,
+}: Readonly<CopilotChatProps>) {
+  const { messages, status, step, activity, isLoadingHistory, send, stop, isRateLimited, cooldownSec } = chat;
+  const starters = useStarterQuestions(promptBox);
+  const [input, setInput] = useState('');
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const busy = status !== 'idle';
+
+  useDraftSync(draft, entityFocus, input, setInput, inputRef);
+  useAutoResizeTextarea(inputRef, input);
+
+  const hasThread = !promptBox && !isLoadingHistory && messages.length > 0;
+  const { scrollRef, contentRef, pinToBottom, handleScroll } = useThreadAutoScroll({
+    sessionId,
+    hasThread,
+    messages,
+    status,
+    activity,
+    step,
+  });
+
   const submit = async () => {
     if (!input.trim() || busy) return;
     const text = input;
     setInput('');
-    pinnedRef.current = true;
-    const ok = await send(entityFocus ? attachConcept(text, entityFocus.name) : text);
+    pinToBottom();
+    const ok = await send(formatOutgoingMessage(text, entityFocus));
     if (!ok) setInput(text);
+  };
+
+  const handleSubmit = () => {
+    void submit();
   };
 
   const askFollowUp = (question: string) => {
     if (busy || isRateLimited) return;
-    pinnedRef.current = true;
+    pinToBottom();
     void send(question);
   };
 
-  const suggestions = useMemo(() => {
-    const list: string[] = [];
-    if (entityFocus) list.push(`Explain "${entityFocus.name}" using my sources`);
-    if (selectedSource) list.push(`Summarize "${getSourceTitle(selectedSource)}"`);
-    list.push('Where do my sources agree, and where do they disagree?');
-    list.push('Which concepts connect the most sources?');
-    if (list.length < 4) list.push('Suggest a reading order for these sources');
-    return list.slice(0, 4);
-  }, [entityFocus, selectedSource]);
+  const suggestions = useMemo(() => buildSuggestions(entityFocus, selectedSource), [entityFocus, selectedSource]);
 
   // Prompt box: questions about what's selected on the map first, then ones the knowledge map suggests
-  const starterQuestions = useMemo(() => {
-    const list: string[] = [];
-    if (entityFocus) list.push(`Explain "${entityFocus.name}" using my sources`);
-    if (selectedSource) list.push(`Summarize "${getSourceTitle(selectedSource)}"`);
-    return [...list, ...starters.questions].slice(0, 5);
-  }, [entityFocus, selectedSource, starters.questions]);
+  const starterQuestions = useMemo(
+    () => buildStarterQuestions(entityFocus, selectedSource, starters.questions),
+    [entityFocus, selectedSource, starters.questions]
+  );
 
   const pickQuestion = (question: string) => {
     setInput(question);
     inputRef.current?.focus();
   };
 
+  return (
+    <div className="font-ui flex h-full min-h-0 flex-col text-[var(--ws-ink)]">
+      {/* Header: Chat title and optional window controls */}
+      <CopilotHeader
+        sessionTitle={sessionTitle}
+        sourceCount={sourceCount}
+        expanded={expanded}
+        onToggleExpand={onToggleExpand}
+        onMinimize={onMinimize}
+        onClose={onClose}
+      />
+
+      {/* Thread from the first message on, or centered welcome + suggested question cards above the composer */}
+      {promptBox ? (
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sidebar-scroll">
+          <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col justify-between gap-6">
+            <div className="my-auto pt-4">
+              <p className="text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--ws-ink-faint)]">
+                Research Chat
+              </p>
+              <h1 className="mt-1.5 text-[24px] font-semibold tracking-[-0.02em] text-[var(--ws-ink)] sm:text-[28px]">
+                {sessionTitle || 'New research'}
+              </h1>
+              <p className="mt-2 max-w-[54ch] text-[14px] leading-relaxed text-[var(--ws-ink-soft)]">
+                {sourceCount > 0
+                  ? `Ask questions across your ${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'}, compare ideas, or explore connected concepts in Studio.`
+                  : 'Add sources from the left panel or paste a link, then ask questions to synthesize findings and map concepts.'}
+              </p>
+            </div>
+
+            <StarterQuestionsSection
+              fromMap={starters.fromMap}
+              isLoading={starters.isLoading}
+              onRefresh={starters.refresh}
+              questions={starterQuestions}
+              onPickQuestion={pickQuestion}
+            />
+          </div>
+        </div>
+      ) : (
+        <div
+          ref={scrollRef}
+          onScroll={handleScroll}
+          className="ui-in-fade min-h-0 flex-1 overflow-y-auto px-5 py-6 sidebar-scroll"
+          aria-live="polite"
+        >
+          <div className="mx-auto min-h-full w-full max-w-[760px]">
+            <CopilotThreadBody
+              isLoadingHistory={isLoadingHistory}
+              messages={messages}
+              suggestions={suggestions}
+              sessionTitle={sessionTitle}
+              sourceCount={sourceCount}
+              onPickSuggestion={pickQuestion}
+              contentRef={contentRef}
+              status={status}
+              step={step}
+              activity={activity}
+              busy={busy}
+              isRateLimited={isRateLimited}
+              onAsk={askFollowUp}
+              findConcept={findConcept}
+              onFocusConcept={onFocusConcept}
+              sourcesById={sourcesById}
+              onHoverSource={onHoverSource}
+              onSelectSource={onSelectSource}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Composer */}
+      <CopilotComposer
+        promptBox={promptBox}
+        sourceCount={sourceCount}
+        ingest={ingest}
+        selectedSource={selectedSource}
+        onClearSource={onClearSource}
+        entityFocus={entityFocus}
+        onClearConcept={onClearConcept}
+        addSource={addSource}
+        input={input}
+        setInput={setInput}
+        inputRef={inputRef}
+        busy={busy}
+        isRateLimited={isRateLimited}
+        cooldownSec={cooldownSec}
+        hasMessages={messages.length > 0}
+        onSubmit={handleSubmit}
+        onStop={stop}
+      />
+    </div>
+  );
+}
+
+function CopilotHeader({
+  sessionTitle,
+  sourceCount = 0,
+  expanded,
+  onToggleExpand,
+  onMinimize,
+  onClose,
+}: Readonly<{
+  sessionTitle?: string;
+  sourceCount?: number;
+  expanded: boolean;
+  onToggleExpand?: () => void;
+  onMinimize?: () => void;
+  onClose?: () => void;
+}>) {
+  const hasControls = Boolean(onToggleExpand || onMinimize || onClose);
+  return (
+    <header className={cn(PANEL_HEADER, 'justify-between')}>
+      <div className="flex min-w-0 items-center gap-2">
+        <h2 className={PANEL_TITLE}>Chat</h2>
+        {sessionTitle && sessionTitle !== 'New research' && (
+          <span className="hidden truncate text-[12.5px] text-[var(--ws-ink-faint)] sm:inline">
+            · {sessionTitle}
+          </span>
+        )}
+      </div>
+      <div className="-mr-1 flex shrink-0 items-center gap-1">
+        {!hasControls && sourceCount > 0 && (
+          <span className="rounded-full border border-[var(--ws-line)] bg-[var(--ws-card)] px-2.5 py-0.5 text-[11.5px] font-medium tabular-nums text-[var(--ws-ink-soft)]">
+            {sourceCount} {sourceCount === 1 ? 'source' : 'sources'}
+          </span>
+        )}
+        {onToggleExpand && (
+          <WindowControl
+            label={expanded ? 'Restore Research Copilot size' : 'Expand Research Copilot'}
+            title={expanded ? 'Restore size' : 'Expand'}
+            onClick={onToggleExpand}
+          >
+            {expanded ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
+          </WindowControl>
+        )}
+        {onMinimize && (
+          <WindowControl label="Collapse Research Copilot" title="Collapse (Ctrl/⌘ J)" onClick={onMinimize}>
+            <PanelRightClose size={15} aria-hidden />
+          </WindowControl>
+        )}
+        {onClose && (
+          <WindowControl label="Close Research Copilot" title="Close" onClick={onClose}>
+            <X size={16} aria-hidden />
+          </WindowControl>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function StarterQuestionsSection({
+  fromMap,
+  isLoading,
+  onRefresh,
+  questions,
+  onPickQuestion,
+}: Readonly<{
+  fromMap: boolean;
+  isLoading: boolean;
+  onRefresh: () => void;
+  questions: string[];
+  onPickQuestion: (question: string) => void;
+}>) {
+  return (
+    <section aria-labelledby="copilot-ideas" className="ui-in-up shrink-0 pb-1" style={introDelay(60)}>
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <h3 id="copilot-ideas" className="text-[12px] font-medium text-[var(--ws-ink-faint)]">
+          {fromMap ? 'Suggested from your sources' : 'Questions to start with'}
+        </h3>
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={isLoading}
+          aria-label="Suggest new questions from your knowledge map"
+          title="Suggest new questions"
+          className="ui-press grid h-7 w-7 place-items-center rounded-full text-[var(--ws-ink-faint)] hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] disabled:cursor-wait cursor-pointer"
+        >
+          <RotateCw size={13} className={cn(isLoading && 'animate-spin text-[var(--ws-accent-ink)]')} />
+        </button>
+      </div>
+      <ol
+        className={cn(
+          'grid grid-cols-1 gap-2.5 transition-opacity duration-300 sm:grid-cols-3',
+          isLoading && 'opacity-50'
+        )}
+      >
+        {questions.slice(0, 3).map((question) => (
+          <li key={question} className="min-w-0">
+            <button
+              type="button"
+              onClick={() => onPickQuestion(question)}
+              disabled={isLoading}
+              className="ui-press group flex h-full w-full flex-col justify-between gap-3 rounded-2xl border border-[var(--ws-line)] bg-[var(--ws-card)] p-3.5 text-left text-[13px] leading-snug text-[var(--ws-ink-soft)] transition-[border-color,background-color,transform,color] duration-150 hover:-translate-y-0.5 hover:border-[var(--ws-line-strong)] hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] disabled:cursor-wait cursor-pointer"
+            >
+              <span className="line-clamp-3">{question}</span>
+              <CornerDownRight
+                size={13}
+                aria-hidden
+                className="shrink-0 text-[var(--ws-ink-faint)] transition-colors group-hover:text-[var(--ws-accent-ink)]"
+              />
+            </button>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+interface ConversationTurnProps {
+  msg: ChatMessage;
+  isLast: boolean;
+  replyInProgress: boolean;
+  status: Chat['status'];
+  busy: boolean;
+  isRateLimited: boolean;
+  activity: Chat['activity'];
+  onAsk: (question: string) => void;
+  findConcept?: (label: string) => EntityFocus | null;
+  onFocusConcept?: (concept: EntityFocus) => void;
+  sourcesById: Map<string, Source>;
+  onHoverSource: (id: string | null) => void;
+  onSelectSource: (id: string) => void;
+}
+
+function ConversationTurn({
+  msg,
+  isLast,
+  replyInProgress,
+  status,
+  busy,
+  isRateLimited,
+  activity,
+  onAsk,
+  findConcept,
+  onFocusConcept,
+  sourcesById,
+  onHoverSource,
+  onSelectSource,
+}: Readonly<ConversationTurnProps>) {
+  if (msg.role === 'user') return <UserBubble content={msg.content} />;
+  // The reply opens before its first words arrive; until then the research steps below stand in for it
+  if (isLast && replyInProgress && status === 'thinking' && !msg.content) return null;
+  const isStreaming = isLast && status === 'streaming';
+  const steps = isStreaming ? activity : traceToActivity(msg.research_trace);
+  const stepsSummary = msg.research_trace ? traceSummary(msg.research_trace) : undefined;
+  const threads = isLast && !busy ? threadsOf(msg) : [];
+  return (
+    <AssistantMessage
+      content={msg.content}
+      citations={msg.citations}
+      steps={steps}
+      stepsSummary={stepsSummary}
+      isError={msg.status === 'error'}
+      isStreaming={isStreaming}
+      extras={msg.answer_extras}
+      threads={threads}
+      threadsDisabled={busy || isRateLimited}
+      onAsk={onAsk}
+      findConcept={findConcept}
+      onFocusConcept={onFocusConcept}
+      sourcesById={sourcesById}
+      onHoverSource={onHoverSource}
+      onSelectSource={onSelectSource}
+    />
+  );
+}
+
+interface CopilotThreadBodyProps {
+  isLoadingHistory: boolean;
+  messages: ChatMessage[];
+  suggestions: string[];
+  sessionTitle?: string;
+  sourceCount?: number;
+  onPickSuggestion: (suggestion: string) => void;
+  contentRef: RefObject<HTMLDivElement>;
+  status: Chat['status'];
+  step: Chat['step'];
+  activity: Chat['activity'];
+  busy: boolean;
+  isRateLimited: boolean;
+  onAsk: (question: string) => void;
+  findConcept?: (label: string) => EntityFocus | null;
+  onFocusConcept?: (concept: EntityFocus) => void;
+  sourcesById: Map<string, Source>;
+  onHoverSource: (id: string | null) => void;
+  onSelectSource: (id: string) => void;
+}
+
+function CopilotThreadBody({
+  isLoadingHistory,
+  messages,
+  suggestions,
+  sessionTitle,
+  sourceCount = 0,
+  onPickSuggestion,
+  contentRef,
+  status,
+  step,
+  activity,
+  busy,
+  isRateLimited,
+  onAsk,
+  findConcept,
+  onFocusConcept,
+  sourcesById,
+  onHoverSource,
+  onSelectSource,
+}: Readonly<CopilotThreadBodyProps>) {
+  if (isLoadingHistory) {
+    return (
+      <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[var(--ws-ink-soft)]">
+        <Loader2 size={15} className="animate-spin text-[var(--ws-accent)]" /> Loading conversation
+      </div>
+    );
+  }
+  if (messages.length === 0) {
+    return (
+      <div className="flex min-h-full flex-col justify-between gap-6 pb-1">
+        <div className="my-auto pt-4">
+          <p className="text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--ws-ink-faint)]">
+            Research Session
+          </p>
+          <h1 className="mt-1.5 text-[24px] font-semibold tracking-[-0.02em] text-[var(--ws-ink)] sm:text-[28px]">
+            {sessionTitle || 'Research session'}
+          </h1>
+          <p className="mt-2 max-w-[54ch] text-[14px] leading-relaxed text-[var(--ws-ink-soft)]">
+            {sourceCount > 0
+              ? `Ready to analyze ${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'}. Pick a question below or type your own.`
+              : 'Add sources from the left panel to ground answers and build your concept map in Studio.'}
+          </p>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {suggestions.slice(0, 3).map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => onPickSuggestion(s)}
+              className="ui-press group flex h-full flex-col justify-between gap-3 rounded-2xl border border-[var(--ws-line)] bg-[var(--ws-card)] p-3.5 text-left text-[13px] leading-snug text-[var(--ws-ink-soft)] transition-[border-color,background-color,transform,color] duration-150 hover:-translate-y-0.5 hover:border-[var(--ws-line-strong)] hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] cursor-pointer"
+            >
+              <span className="line-clamp-3">{s}</span>
+              <CornerDownRight
+                size={13}
+                aria-hidden
+                className="shrink-0 text-[var(--ws-ink-faint)] transition-colors group-hover:text-[var(--ws-accent-ink)]"
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   // The conversation's turns. While an answer is generated, the answer half of the pipeline sits right above its
   // steps: after the question while it's researched, then at the top of the reply as it streams. One key in one
   // list, so it carries on rather than restarting when the reply begins.
   const lastMessage = messages.at(-1);
   const replyInProgress = busy && lastMessage?.role === 'assistant' && lastMessage.status === 'streaming';
-  const turns: ReactNode[] = messages.map((msg, i) => {
-    const isLast = i === messages.length - 1;
-    if (msg.role === 'user') return <UserBubble key={msg.id || i} content={msg.content} />;
-    // The reply opens before its first words arrive; until then the research steps below stand in for it
-    if (isLast && replyInProgress && status === 'thinking' && !msg.content) return null;
-    const isStreaming = isLast && status === 'streaming';
-    return (
-      <AssistantMessage
-        key={msg.id || i}
-        content={msg.content}
-        citations={msg.citations}
-        steps={isStreaming ? activity : traceToActivity(msg.research_trace)}
-        stepsSummary={msg.research_trace ? traceSummary(msg.research_trace) : undefined}
-        isError={msg.status === 'error'}
-        isStreaming={isStreaming}
-        extras={msg.answer_extras}
-        threads={isLast && !busy ? threadsOf(msg) : []}
-        threadsDisabled={busy || isRateLimited}
-        onAsk={askFollowUp}
-        findConcept={findConcept}
-        onFocusConcept={onFocusConcept}
-        sourcesById={sourcesById}
-        isLight={isLight}
-        onHoverSource={onHoverSource}
-        onSelectSource={onSelectSource}
-      />
-    );
-  });
+  const turns: ReactNode[] = messages.map((msg, i) => (
+    <ConversationTurn
+      key={msg.id || i}
+      msg={msg}
+      isLast={i === messages.length - 1}
+      replyInProgress={replyInProgress}
+      status={status}
+      busy={busy}
+      isRateLimited={isRateLimited}
+      activity={activity}
+      onAsk={onAsk}
+      findConcept={findConcept}
+      onFocusConcept={onFocusConcept}
+      sourcesById={sourcesById}
+      onHoverSource={onHoverSource}
+      onSelectSource={onSelectSource}
+    />
+  ));
   if (busy) {
     turns.splice(
       replyInProgress ? turns.length - 1 : turns.length,
@@ -281,229 +734,246 @@ export default function CopilotChat({
   }
 
   return (
-    <div className="font-ui flex h-full min-h-0 flex-col text-[var(--ws-ink)]">
-      {/* Header: the session's name is already in its tab and over the map, so the window just says what it is */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ws-line)] pl-4 pr-3">
-        <h2 className="min-w-0 truncate text-[13.5px] font-medium">Chat</h2>
-        {/* Window controls: expand, close. Ctrl/⌘ J still folds the window into its pill */}
-        <div className="-mr-1 flex shrink-0 items-center gap-0.5">
-          {onToggleExpand && (
-            <WindowControl
-              label={expanded ? 'Restore Research Copilot size' : 'Expand Research Copilot'}
-              title={expanded ? 'Restore size' : 'Expand'}
-              onClick={onToggleExpand}
-            >
-              {expanded ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
-            </WindowControl>
-          )}
-          {onClose && (
-            <WindowControl label="Close Research Copilot" title="Close" onClick={onClose}>
-              <X size={16} aria-hidden />
-            </WindowControl>
-          )}
-        </div>
-      </header>
-
-      {/* Thread: from the first message on, so the prompt box stays the same element as it grows into the chat */}
-      {!promptBox && (
-        <div
-          ref={scrollRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          }}
-          className="ui-in-fade min-h-0 flex-1 overflow-y-auto px-4 py-5 sidebar-scroll"
-          aria-live="polite"
-        >
-          {isLoadingHistory ? (
-            <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[var(--ws-ink-soft)]">
-              <Loader2 size={15} className="animate-spin text-[var(--ws-accent)]" /> Loading conversation
-            </div>
-          ) : messages.length === 0 ? (
-            <div className="flex h-full flex-col justify-end pb-2">
-              <div className="flex flex-col gap-1.5">
-                {suggestions.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => {
-                      setInput(s);
-                      inputRef.current?.focus();
-                    }}
-                    className="rounded-4xl border border-[var(--ws-line)] bg-[var(--ws-card)] px-3 py-2 text-left text-[13px] text-[var(--ws-ink)] hover:border-[var(--ws-accent)]/60 cursor-pointer"
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div ref={contentRef} className="flex flex-col gap-7">
-              {turns}
-              {status === 'thinking' && <ResearchSteps items={activity} live fallback={step || 'Retrieving context'} />}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* In a column taller than the prompt box (the session flow), the questions and composer sit at the bottom */}
-      {promptBox && <div className="min-h-0 flex-1" aria-hidden />}
-
-      {/* Suggested questions, branching like edges on the knowledge map, above the prompt box */}
-      {promptBox && (
-        <section
-          aria-labelledby="copilot-ideas"
-          className={cn('ui-in-up home-branch relative ml-[22px] min-h-0 shrink overflow-y-auto pb-2 pr-3 pt-3 sidebar-scroll', starters.isLoading && 'is-loading')}
-          style={introDelay(60)}
-        >
-          <span className="home-branch-spine" aria-hidden />
-          <div className="relative flex min-h-9 items-center gap-2 pl-5">
-            <span className="home-branch-node is-root" aria-hidden />
-            <h3 id="copilot-ideas" className="text-[13px] font-semibold">
-              {starters.fromMap ? 'Questions from your knowledge map' : 'Questions to start with'}
-            </h3>
-            <button
-              type="button"
-              onClick={starters.refresh}
-              disabled={starters.isLoading}
-              aria-label="Suggest new questions from your knowledge map"
-              title="Suggest new questions from your knowledge map"
-              className="ui-press grid h-7 w-7 place-items-center rounded-full text-[var(--ws-ink-faint)] hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] disabled:cursor-wait cursor-pointer"
-            >
-              <RotateCw size={13} className={cn(starters.isLoading && 'animate-spin text-[var(--ws-accent-ink)]')} />
-            </button>
-          </div>
-          <ol className={cn('flex flex-col transition-opacity duration-300', starters.isLoading && 'opacity-50')}>
-            {starterQuestions.map((question) => (
-              <li key={question} className="relative">
-                <span className="home-branch-node" aria-hidden />
-                <button
-                  type="button"
-                  onClick={() => pickQuestion(question)}
-                  disabled={starters.isLoading}
-                  className="home-branch-leaf w-full rounded-full py-2 pl-5 pr-3 text-left text-[13.5px] leading-snug text-[var(--ws-ink-soft)] hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] disabled:cursor-wait cursor-pointer"
-                >
-                  {question}
-                </button>
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
-
-      {/* Composer */}
-      <div className={cn('shrink-0 space-y-2 px-3 pb-3', promptBox && 'pt-1')}>
-        {ingest.items.length > 0 && <IngestStatus items={ingest.items} onRetry={ingest.onRetry} onDismiss={ingest.onDismiss} />}
-
-        {selectedSource && (
-          <div className="flex flex-wrap gap-1.5">
-            <ContextChip
-              label="Source"
-              value={getSourceTitle(selectedSource)}
-              onAsk={() => setInput(`Summarize the key findings in "${getSourceTitle(selectedSource)}".`)}
-              onClear={onClearSource}
-            />
-          </div>
-        )}
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-          className="rounded-3xl border border-[var(--ws-line)] bg-[var(--ws-card)] p-1.5 transition-colors focus-within:border-[var(--ws-accent)] focus-within:ring-2 focus-within:ring-[var(--ws-accent-wash)]"
-        >
-          <div ref={conceptSlot} className="mb-1 border-b border-[var(--ws-line)] px-2 pb-2 pt-1 empty:hidden" />
-          <label htmlFor="copilot-input" className="sr-only">
-            Message the research agent
-          </label>
-          {/* One row: add a source, the question (growing with what's typed), send. The buttons stay on its last line */}
-          <div className="flex items-end gap-1">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label="Add a source"
-                  title="Add a source"
-                  className="ui-press grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--ws-ink-soft)] hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] data-[state=open]:bg-[var(--ws-card-hover)] data-[state=open]:text-[var(--ws-ink)] cursor-pointer"
-                >
-                  <Plus size={17} aria-hidden />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="top" align="start" sideOffset={8} className="font-ui min-w-[230px]">
-                {ADD_SOURCE_OPTIONS.map((opt) => {
-                  const Icon = KIND_ICON[opt.kind];
-                  return (
-                    <DropdownMenuItem
-                      key={opt.action}
-                      disabled={addSource.disabled}
-                      onSelect={() => {
-                        runAddSourceOption(addSource, opt.action);
-                        if (promptBox) setInput((prev) => (prev.trim() ? prev : STARTER_PROMPTS[opt.action]));
-                      }}
-                      className="gap-2.5 py-2 text-[13px]"
-                    >
-                      <Icon size={15} style={{ color: kindColor(opt.kind, isLight) }} aria-hidden />
-                      Add {opt.label}
-                    </DropdownMenuItem>
-                  );
-                })}
-                {addSource.disabled && (
-                  <p className="px-2 py-1.5 text-[12px] text-[var(--ws-ink-soft)]">Adding sources is paused for {addSource.cooldownSec}s</p>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <textarea
-              id="copilot-input"
-              ref={inputRef}
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-              placeholder={isRateLimited ? `Ready again in ${cooldownSec}s` : entityFocus ? `Ask about ${entityFocus.name}` : 'Ask a question'}
-              className="block max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-base sm:text-[14px] leading-relaxed text-[var(--ws-ink)] placeholder:text-[var(--ws-ink-faint)] outline-none [caret-shape:auto]"
-            />
-            {busy ? (
-              <button
-                type="button"
-                onClick={stop}
-                aria-label="Stop generating"
-                title="Stop generating (Esc)"
-                className="ui-press flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--ws-ink)] px-3 text-[12.5px] font-semibold text-[var(--ws-drawer)] cursor-pointer"
-              >
-                <Square size={11} className="fill-current" /> Stop
-              </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!input.trim() || isRateLimited}
-                aria-label="Send"
-                className={cn(
-                  'grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors',
-                  input.trim() && !isRateLimited
-                    ? 'glass-accent bg-[var(--ws-accent)] text-[var(--ws-on-accent)] hover:brightness-110 cursor-pointer'
-                    : 'bg-[var(--ws-card-hover)] text-[var(--ws-ink-faint)] cursor-not-allowed'
-                )}
-              >
-                {isRateLimited ? <span className="text-[11px] font-semibold tabular-nums">{cooldownSec}s</span> : <ArrowUp size={17} strokeWidth={2.4} />}
-              </button>
-            )}
-          </div>
-        </form>
-      </div>
-
+    <div ref={contentRef} className="flex flex-col gap-7">
+      {turns}
+      {status === 'thinking' && <ResearchSteps items={activity} live fallback={step || 'Retrieving context'} />}
     </div>
   );
 }
 
-/** Your message, with the concept it was asked about as a tag above it. */
+function ComposerContextChips({
+  selectedSource,
+  onClearSource,
+  entityFocus,
+  onClearConcept,
+  onAskTemplate,
+}: Readonly<{
+  selectedSource: Source | null;
+  onClearSource: () => void;
+  entityFocus: EntityFocus | null;
+  onClearConcept: () => void;
+  onAskTemplate: (prompt: string) => void;
+}>) {
+  if (!selectedSource && !entityFocus) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {selectedSource && (
+        <ContextChip
+          label="Source"
+          value={getSourceTitle(selectedSource)}
+          onAsk={() => onAskTemplate(`Summarize the key findings in "${getSourceTitle(selectedSource)}".`)}
+          onClear={onClearSource}
+        />
+      )}
+      {entityFocus && (
+        <ContextChip
+          label="Concept"
+          value={entityFocus.name}
+          onAsk={() => onAskTemplate(`Explain "${entityFocus.name}" using my sources`)}
+          onClear={onClearConcept}
+        />
+      )}
+    </div>
+  );
+}
+
+function ComposerAddSourceMenu({
+  addSource,
+  onSelectAction,
+}: Readonly<{
+  addSource: AddSourceApi;
+  onSelectAction: (action: AddSourceAction) => void;
+}>) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label="Add a source"
+          title="Add a source"
+          className="ui-press grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--ws-ink-soft)] hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] data-[state=open]:bg-[var(--ws-card-hover)] data-[state=open]:text-[var(--ws-ink)] cursor-pointer"
+        >
+          <Plus size={17} aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" sideOffset={8} className="font-ui min-w-[230px]">
+        {ADD_SOURCE_OPTIONS.map((opt) => {
+          const Icon = KIND_ICON[opt.kind];
+          return (
+            <DropdownMenuItem
+              key={opt.action}
+              disabled={addSource.disabled}
+              onSelect={() => onSelectAction(opt.action)}
+              className="gap-2.5 py-2 text-[13px]"
+            >
+              <Icon size={15} style={{ color: kindColor(opt.kind) }} aria-hidden />
+              Add {opt.label}
+            </DropdownMenuItem>
+          );
+        })}
+        {addSource.disabled && (
+          <p className="px-2 py-1.5 text-[12px] text-[var(--ws-ink-soft)]">Adding sources is paused for {addSource.cooldownSec}s</p>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ComposerSubmitButton({
+  busy,
+  hasText,
+  isRateLimited,
+  cooldownSec,
+  onStop,
+}: Readonly<{
+  busy: boolean;
+  hasText: boolean;
+  isRateLimited: boolean;
+  cooldownSec: number;
+  onStop: () => void;
+}>) {
+  if (busy) {
+    return (
+      <button
+        type="button"
+        onClick={onStop}
+        aria-label="Stop generating"
+        title="Stop generating (Esc)"
+        className="ui-press flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-[var(--ws-ink)] px-3 text-[12.5px] font-semibold text-[var(--ws-drawer)] cursor-pointer"
+      >
+        <Square size={11} className="fill-current" /> Stop
+      </button>
+    );
+  }
+  const canSend = hasText && !isRateLimited;
+  return (
+    <button
+      type="submit"
+      disabled={!canSend}
+      aria-label="Send"
+      className={cn(
+        'grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors',
+        canSend
+          ? 'glass-accent bg-[var(--ws-accent)] text-[var(--ws-on-accent)] hover:brightness-110 cursor-pointer'
+          : 'bg-[var(--ws-card-hover)] text-[var(--ws-ink-faint)] cursor-not-allowed'
+      )}
+    >
+      {isRateLimited ? <span className="text-[11px] font-semibold tabular-nums">{cooldownSec}s</span> : <ArrowUp size={17} strokeWidth={2.4} />}
+    </button>
+  );
+}
+
+interface CopilotComposerProps {
+  promptBox: boolean;
+  sourceCount?: number;
+  ingest: IngestControls;
+  selectedSource: Source | null;
+  onClearSource: () => void;
+  entityFocus: EntityFocus | null;
+  onClearConcept: () => void;
+  addSource: AddSourceApi;
+  input: string;
+  setInput: Dispatch<SetStateAction<string>>;
+  inputRef: RefObject<HTMLTextAreaElement>;
+  busy: boolean;
+  isRateLimited: boolean;
+  cooldownSec: number;
+  hasMessages: boolean;
+  onSubmit: () => void;
+  onStop: () => void;
+}
+
+function CopilotComposer({
+  promptBox,
+  sourceCount = 0,
+  ingest,
+  selectedSource,
+  onClearSource,
+  entityFocus,
+  onClearConcept,
+  addSource,
+  input,
+  setInput,
+  inputRef,
+  busy,
+  isRateLimited,
+  cooldownSec,
+  hasMessages,
+  onSubmit,
+  onStop,
+}: Readonly<CopilotComposerProps>) {
+  const placeholder = getComposerPlaceholder(isRateLimited, cooldownSec, entityFocus, hasMessages);
+  const handleSelectAddSource = (action: AddSourceAction) => {
+    runAddSourceOption(addSource, action);
+    if (promptBox) setInput((prev) => nextPromptAfterAddSource(prev, action));
+  };
+
+  return (
+    <div className={cn('mx-auto w-full max-w-[760px] shrink-0 space-y-2 px-4 pb-4', promptBox && 'pt-1')}>
+      {ingest.items.length > 0 && <IngestStatus items={ingest.items} onRetry={ingest.onRetry} onDismiss={ingest.onDismiss} />}
+
+      {/* What's being asked about: the source the map is narrowed to, and the concept picked on it (its card is on the map) */}
+      <ComposerContextChips
+        selectedSource={selectedSource}
+        onClearSource={onClearSource}
+        entityFocus={entityFocus}
+        onClearConcept={onClearConcept}
+        onAskTemplate={setInput}
+      />
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit();
+        }}
+        className="rounded-[28px] border border-[var(--ws-line)] bg-[var(--ws-card)] p-1.5 shadow-[0_8px_28px_rgba(0,0,0,0.28)] transition-[border-color,box-shadow] duration-200 focus-within:border-[var(--ws-accent)]/75 focus-within:shadow-[0_0_0_2px_var(--ws-accent-wash),0_12px_36px_rgba(0,0,0,0.42)]"
+      >
+        <label htmlFor="copilot-input" className="sr-only">
+          Message the research agent
+        </label>
+        {/* One row: add a source, the question (growing with what's typed), source count, send. */}
+        <div className="flex items-end gap-1.5">
+          <ComposerAddSourceMenu addSource={addSource} onSelectAction={handleSelectAddSource} />
+          <textarea
+            id="copilot-input"
+            ref={inputRef}
+            rows={1}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                onSubmit();
+              }
+            }}
+            placeholder={placeholder}
+            className="block max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-base sm:text-[14px] leading-relaxed text-[var(--ws-ink)] placeholder:text-[var(--ws-ink-faint)] outline-none [caret-shape:auto]"
+          />
+          {sourceCount > 0 && (
+            <span className="hidden shrink-0 self-center pr-1 text-[11.5px] font-medium tabular-nums text-[var(--ws-ink-faint)] sm:inline">
+              {sourceCount} {sourceCount === 1 ? 'source' : 'sources'}
+            </span>
+          )}
+          <ComposerSubmitButton
+            busy={busy}
+            hasText={Boolean(input.trim())}
+            isRateLimited={isRateLimited}
+            cooldownSec={cooldownSec}
+            onStop={onStop}
+          />
+        </div>
+      </form>
+    </div>
+  );
+}
+
 /** One of the window's minimize, expand and close buttons in the header. */
-function WindowControl({ label, title, onClick, children }: { label: string; title: string; onClick: () => void; children: ReactNode }) {
+function WindowControl({
+  label,
+  title,
+  onClick,
+  children,
+}: Readonly<{ label: string; title: string; onClick: () => void; children: ReactNode }>) {
   return (
     <button
       type="button"
@@ -517,11 +987,12 @@ function WindowControl({ label, title, onClick, children }: { label: string; tit
   );
 }
 
-export function UserBubble({ content }: { content: string }) {
+/** Your message, with the concept it was asked about as a tag above it. */
+export function UserBubble({ content }: Readonly<{ content: string }>) {
   const { concept, text } = splitConcept(content);
   return (
     <div className="flex justify-end">
-      <div className="max-w-[88%] whitespace-pre-wrap rounded-3xl bg-[var(--ws-card-hover)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--ws-ink)]">
+      <div className="max-w-[88%] whitespace-pre-wrap rounded-3xl border border-[var(--ws-accent)]/40 bg-[color-mix(in_srgb,var(--ws-accent)_20%,transparent)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--ws-ink)]">
         {concept && (
           <span className="mb-1 flex w-fit max-w-full items-center gap-1 rounded-full bg-[var(--ws-card)] px-2 py-0.5 text-[11.5px] font-medium leading-normal">
             <Network size={11} className="shrink-0 text-[var(--ws-ink-soft)]" aria-hidden />
@@ -534,7 +1005,12 @@ export function UserBubble({ content }: { content: string }) {
   );
 }
 
-function ContextChip({ label, value, onAsk, onClear }: { label: string; value: string; onAsk: () => void; onClear: () => void }) {
+function ContextChip({
+  label,
+  value,
+  onAsk,
+  onClear,
+}: Readonly<{ label: string; value: string; onAsk: () => void; onClear: () => void }>) {
   return (
     <div className="flex max-w-full items-center gap-1.5 rounded-full border border-[var(--ws-accent)]/35 bg-[var(--ws-accent-wash)] py-1 pl-2.5 pr-1 text-[12px]">
       <span className="max-w-[180px] truncate font-semibold text-[var(--ws-ink)]" title={`${label}: ${value}`}>{value}</span>
@@ -567,10 +1043,9 @@ export function AssistantMessage({
   findConcept,
   onFocusConcept,
   sourcesById,
-  isLight,
   onHoverSource,
   onSelectSource,
-}: {
+}: Readonly<{
   content: string;
   citations?: RawCitation[];
   /** Evidence quotes, graph relations and research threads; null while streaming and on older answers. */
@@ -586,14 +1061,14 @@ export function AssistantMessage({
   findConcept?: (label: string) => EntityFocus | null;
   onFocusConcept?: (concept: EntityFocus) => void;
   sourcesById: Map<string, Source>;
-  isLight: boolean;
   onHoverSource: (id: string | null) => void;
   onSelectSource: (id: string) => void;
-}) {
+}>) {
   // The appended reference list is shown as the interactive Sources list instead of raw markdown
   const { body } = useMemo(() => splitReferences(content), [content]);
   const refs = useMemo(() => resolveReferencedSources(citations, body), [citations, body]);
   const searchCount = steps.filter((s) => s.kind === 'search').length;
+  const defaultSummary = searchCount === 1 ? 'Searched once' : `Searched ${searchCount} times`;
   const proseRef = useRef<HTMLDivElement>(null);
   const relations = isStreaming ? [] : extras?.relations ?? [];
 
@@ -603,7 +1078,7 @@ export function AssistantMessage({
         <ResearchSteps
           items={steps}
           live={false}
-          summary={stepsSummary ?? `Searched ${searchCount === 1 ? 'once' : `${searchCount} times`}`}
+          summary={stepsSummary ?? defaultSummary}
         />
       )}
 
@@ -625,7 +1100,6 @@ export function AssistantMessage({
             extras={extras}
             refs={refs}
             sourcesById={sourcesById}
-            isLight={isLight}
             onHoverSource={onHoverSource}
             onSelectSource={onSelectSource}
           />
@@ -663,18 +1137,16 @@ function AnswerFooter({
   sourcesById,
   onHoverSource,
   onSelectSource,
-}: {
+}: Readonly<{
   refs: ReferencedSourceItem[];
   content: string;
   sourcesById: Map<string, Source>;
   onHoverSource: (id: string | null) => void;
   onSelectSource: (id: string) => void;
-}) {
+}>) {
   const [open, setOpen] = useState(false);
   const listId = useId();
-  // Nothing in the library matched: the label says the answer rests on the web
-  const web = refs.length > 0 && refs.every((r) => r.origin === 'web');
-  const noun = web ? (refs.length === 1 ? 'web source' : 'web sources') : refs.length === 1 ? 'source' : 'sources';
+  const noun = refs.length === 1 ? 'source' : 'sources';
 
   return (
     <div className="-mt-1">
@@ -696,7 +1168,7 @@ function AnswerFooter({
         </div>
       </div>
       {open && (
-        <ol id={listId} aria-label={web ? 'Web sources' : 'Sources'} className="ui-in-fade -mx-2 mt-1 flex flex-col">
+        <ol id={listId} aria-label="Sources" className="ui-in-fade -mx-2 mt-1 flex flex-col">
           {refs.map((r) => (
             <SourceRow
               key={r.key}
@@ -712,7 +1184,7 @@ function AnswerFooter({
   );
 }
 
-function CopyAnswerButton({ content }: { content: string }) {
+function CopyAnswerButton({ content }: Readonly<{ content: string }>) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -722,11 +1194,16 @@ function CopyAnswerButton({ content }: { content: string }) {
     <button
       type="button"
       onClick={() => {
-        void navigator.clipboard?.writeText(content).then(() => {
-          setCopied(true);
-          if (timer.current) clearTimeout(timer.current);
-          timer.current = setTimeout(() => setCopied(false), 1600);
-        });
+        void navigator.clipboard
+          ?.writeText(content)
+          .then(() => {
+            setCopied(true);
+            if (timer.current) clearTimeout(timer.current);
+            timer.current = setTimeout(() => setCopied(false), 1600);
+          })
+          .catch(() => {
+            // Clipboard access may be blocked on insecure origins or denied by browser permissions
+          });
       }}
       aria-label={copied ? 'Copied' : 'Copy answer'}
       title={copied ? 'Copied' : 'Copy answer'}
@@ -751,12 +1228,12 @@ function SourceRow({
   linked,
   onHoverSource,
   onSelectSource,
-}: {
+}: Readonly<{
   item: ReferencedSourceItem;
   linked: boolean;
   onHoverSource: (id: string | null) => void;
   onSelectSource: (id: string) => void;
-}) {
+}>) {
   const row = 'group flex w-full min-w-0 items-baseline gap-2.5 rounded-full px-2 py-1 text-left text-[13px] leading-5';
   const interactive = 'hover:bg-[var(--ws-card-hover)] cursor-pointer';
   const host = item.url ? hostOf(item.url) : '';

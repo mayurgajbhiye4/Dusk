@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { useTheme } from '@/features/theme';
 import { KIND_ICON } from '@/features/workspace/canvas/addSourceOptions';
 import { kindColor, type SourceKind } from '@/features/workspace/sourceMeta';
 import { cn } from '@/lib/utils';
@@ -81,8 +80,6 @@ function KnowledgeMapGlyph() {
 }
 
 export default function SourceMapDiagram() {
-  const { theme } = useTheme();
-  const isLight = theme === 'light';
   const stageRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [active, setActive] = useState<number | null>(null);
@@ -201,16 +198,22 @@ export default function SourceMapDiagram() {
       raf = requestAnimationFrame(frame);
     };
 
-    const observer = new IntersectionObserver(([entry]) => {
-      onScreen = !!entry?.isIntersecting;
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(([entry]) => {
+        onScreen = !!entry?.isIntersecting;
+        resume();
+      });
+      observer.observe(el);
+    } else {
+      onScreen = true;
       resume();
-    });
-    observer.observe(el);
+    }
     document.addEventListener('visibilitychange', resume);
 
     return () => {
       cancelAnimationFrame(raf);
-      observer.disconnect();
+      observer?.disconnect();
       document.removeEventListener('visibilitychange', resume);
       rest();
     };
@@ -234,7 +237,7 @@ export default function SourceMapDiagram() {
         {size.w > 0 && (
           <svg className="pointer-events-none absolute inset-0 hidden h-full w-full @min-[600px]:block" width={size.w} height={size.h} aria-hidden>
             {beams.map((d, i) => (
-              <g key={i}>
+              <g key={SOURCES[i]?.title ?? d}>
                 <path
                   ref={(el) => {
                     beamRefs.current[i] = el;
@@ -277,7 +280,7 @@ export default function SourceMapDiagram() {
         <ul className="relative flex flex-wrap gap-2 @min-[600px]:grid @min-[600px]:grid-cols-1 @min-[600px]:grid-rows-5 @min-[600px]:gap-0" aria-label="Sources">
           {SOURCES.map((source, i) => {
             const KindIcon = KIND_ICON[source.kind];
-            const color = kindColor(source.kind, isLight);
+            const color = kindColor(source.kind);
             return (
               <li key={source.title} className="ui-reveal-left flex items-center" style={delay(i * 70)}>
                 <div
@@ -327,7 +330,7 @@ export default function SourceMapDiagram() {
             <div className="rounded-4xl border border-[var(--ws-line)] bg-[var(--ws-card)] px-4 py-3">
               <p className="font-reading text-[15px] leading-relaxed @min-[720px]:text-[16px]">
                 {ANSWER.map((sentence, s) => (
-                  <span key={s} className="ui-reveal-fade" style={delay(1060 + s * 80)}>
+                  <span key={sentence.text} className="ui-reveal-fade" style={delay(1060 + s * 80)}>
                     {sentence.text}
                     <button
                       type="button"

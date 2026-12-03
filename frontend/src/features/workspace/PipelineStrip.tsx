@@ -21,7 +21,7 @@ interface PipelineStripProps {
  * runs it: the stages on a track, a pulse running along it on a loop, and the stage under way lit. Decorative: the
  * words beside it (the ingest status, the agent's steps) say the same for screen readers.
  */
-export default function PipelineStrip({ stages, active, titles = false, size = 'sm', loop, className }: PipelineStripProps) {
+export default function PipelineStrip({ stages, active, titles = false, size = 'sm', loop, className }: Readonly<PipelineStripProps>) {
   const n = stages.length;
   const iconSize = size === 'sm' ? 14 : 17;
 

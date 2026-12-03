@@ -2,7 +2,6 @@ import { Link, useLocation } from 'react-router-dom';
 import { LogOut, BrainCircuit, Database, Loader2 } from '@/components/icons';
 import { useIsFetching } from '@tanstack/react-query';
 import { useAuth } from '@/features/auth/useAuth';
-import ThemeToggle from '@/components/theme/ThemeToggle';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
   DropdownMenu,
@@ -86,7 +85,7 @@ export default function TopBar() {
       {/* Left: Logo */}
       <Link
         to="/"
-        className="text-slate-900 dark:text-[#f4f4f5] no-underline hover:text-primary transition-colors select-none shrink-0 flex items-center gap-2"
+        className="text-[#f4f4f5] no-underline hover:text-primary transition-colors select-none shrink-0 flex items-center gap-2"
       >
         <span className="font-wordmark text-lg sm:text-xl font-bold text-primary">
           Dusk
@@ -98,12 +97,8 @@ export default function TopBar() {
         <GlobalTabs />
       </div>
 
-      {/* Right: Theme toggle & user menu */}
+      {/* Right: User menu */}
       <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-        {/* Light / Dark Mode Toggle */}
-        <ThemeToggle showLabel size="default" />
-
-
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -112,7 +107,7 @@ export default function TopBar() {
               aria-label="User menu"
             >
               <Avatar className="h-7 w-7 rounded-full border border-[var(--ws-line)]">
-                <AvatarFallback className="text-xs bg-[var(--ws-canvas)] text-slate-900 dark:text-[#f4f4f5] font-semibold rounded-full">
+                <AvatarFallback className="text-xs bg-[var(--ws-canvas)] text-[#f4f4f5] font-semibold rounded-full">
                   {user?.name?.charAt(0).toUpperCase() || 'U'}
                 </AvatarFallback>
               </Avatar>
@@ -124,13 +119,13 @@ export default function TopBar() {
             className="w-56 glass-strong rounded-4xl p-1.5"
           >
             <DropdownMenuLabel className="px-3 py-2">
-              <p className="font-semibold text-slate-900 dark:text-[#f4f4f5] text-sm truncate">{user?.name}</p>
-              <p className="text-xs text-slate-500 dark:text-[#979a9a] font-normal truncate mt-0.5">{user?.email}</p>
+              <p className="font-semibold text-[#f4f4f5] text-sm truncate">{user?.name}</p>
+              <p className="text-xs text-[#979a9a] font-normal truncate mt-0.5">{user?.email}</p>
             </DropdownMenuLabel>
             <DropdownMenuSeparator className="bg-[var(--ws-line)] my-1" />
             <DropdownMenuItem
               onClick={() => logout()}
-              className="flex items-center gap-2 px-3 py-2 text-xs text-red-600 dark:text-red-400 hover:bg-[var(--ws-danger)]/10 rounded-lg cursor-pointer"
+              className="flex items-center gap-2 px-3 py-2 text-xs text-red-400 hover:bg-[var(--ws-danger)]/10 rounded-lg cursor-pointer"
             >
               <LogOut size={13} />
               <span>Log out</span>

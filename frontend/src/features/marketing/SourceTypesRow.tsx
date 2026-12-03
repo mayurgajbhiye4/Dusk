@@ -11,7 +11,7 @@ const SOURCE_TYPES: Array<{ kind: SourceKind; label: string }> = [
 ];
 
 /** The source types Dusk reads, with the workspace's own icons; they light up one at a time, on a loop. */
-export default function SourceTypesRow({ className }: { className?: string }) {
+export default function SourceTypesRow({ className }: Readonly<{ className?: string }>) {
   return (
     <Reveal stagger storyDelay={1200} className={`glass flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl px-6 py-2.5 text-sm text-[var(--ws-ink-soft)] ${className ?? ''}`}>
       <ul className="flex flex-wrap items-center justify-[inherit] gap-x-6 gap-y-3" aria-label="Source types Dusk reads">

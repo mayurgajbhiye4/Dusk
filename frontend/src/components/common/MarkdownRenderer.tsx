@@ -59,8 +59,8 @@ function remarkCitationMarks() {
   return walk;
 }
 
-/** A run of markers with the space before them: the circles carry their own spacing. */
-const CITATION_RUN = /\s*(?:\[\d{1,3}\])+/g;
+/** A run of markers; leading space is stripped from the preceding segment since circles carry their own spacing. */
+const CITATION_RUN = /(?:\[\d{1,3}\])+/g;
 
 /** A last word up to this long stays on one line with the circles after it, so a circle never wraps alone. */
 const MAX_KEPT_WORD = 24;
@@ -86,13 +86,13 @@ function splitClaims(value: string): MdNode[] {
   let last = 0;
   for (const match of value.matchAll(CITATION_RUN)) {
     const at = match.index ?? 0;
-    const segment = value.slice(last, at);
+    const segment = value.slice(last, at).trimEnd();
     // The claim is the sentence the markers close: from the last sentence end before them
     let start = 0;
     for (const end of segment.matchAll(SENTENCE_END)) start = (end.index ?? 0) + end[0].length;
     const lead = segment.slice(0, start);
     const claim = segment.slice(start);
-    const marks = splitCitations(match[0].trim(), true);
+    const marks = splitCitations(match[0], true);
     if (lead) nodes.push({ type: 'text', value: lead });
     if (claim.trim()) {
       const cites = [...match[0].matchAll(CITATION)].map((m) => m[1]).join(',');
@@ -125,7 +125,7 @@ function remarkMarkClaims() {
   return walk;
 }
 
-export default function MarkdownRenderer({ content, citationMarks = false, markClaims = false }: MarkdownRendererProps) {
+export default function MarkdownRenderer({ content, citationMarks = false, markClaims = false }: Readonly<MarkdownRendererProps>) {
   let citationPlugin: (() => (node: MdNode) => void)[] = [];
   if (markClaims) citationPlugin = [remarkMarkClaims];
   else if (citationMarks) citationPlugin = [remarkCitationMarks];

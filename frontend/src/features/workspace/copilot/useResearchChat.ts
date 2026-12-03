@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useReducer, useRef } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useReducer, useRef, type Dispatch } from 'react';
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { sessionsApi, type Session } from '@/api/sessions';
 import { chatApi } from '@/api/chat';
+import { notifySessionExpired } from '@/features/auth/authEvents';
 import { useRateLimit, rateLimitManager } from '@/lib/rateLimitManager';
-import { chatReducer, INITIAL_CHAT_STATE, type ChatStreamEvent, type CopilotStatus } from './chatTurn';
+import { chatReducer, INITIAL_CHAT_STATE, type ChatAction, type ChatStreamEvent, type CopilotStatus } from './chatTurn';
 import type { ResearchActivityItem } from './researchProgress';
 
 export type { CopilotStatus };
@@ -47,6 +48,139 @@ function patchSessionTitle(old: unknown, sessionId: string, title?: string, summ
   return old;
 }
 
+function parseIntHeader(raw: string | null, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    const secs = Math.ceil((dateMs - Date.now()) / 1000);
+    if (secs > 0) return secs;
+  }
+  return fallback;
+}
+
+async function ensureChatSession(opts: {
+  sessionId: string | null;
+  content: string;
+  turnId: string;
+  running: RunningTurn;
+  controller: AbortController;
+  release: () => void;
+  dispatch: Dispatch<ChatAction>;
+  queryClient: QueryClient;
+  onSessionCreated?: (session: Session) => void;
+}): Promise<string | null> {
+  if (opts.sessionId) return opts.sessionId;
+  try {
+    const created = await sessionsApi.createSession({
+      title: opts.content.slice(0, 48),
+      source_policy: 'source_first',
+    });
+    void opts.queryClient.invalidateQueries({ queryKey: ['sessions'] });
+    if (opts.controller.signal.aborted) {
+      opts.release();
+      opts.dispatch({ type: 'aborted', turnId: opts.turnId });
+      return null;
+    }
+    opts.running.sessionId = created.id;
+    opts.onSessionCreated?.(created);
+    return created.id;
+  } catch (err) {
+    console.error('Failed to create a session for the copilot:', err);
+    opts.release();
+    opts.dispatch({ type: 'session_failed', turnId: opts.turnId });
+    return null;
+  }
+}
+
+async function handleRateLimitedResponse(
+  response: Response,
+  targetId: string,
+  turnId: string,
+  dispatch: Dispatch<ChatAction>,
+  now: () => string
+) {
+  let body: RateLimitBody = {};
+  try {
+    body = await response.json();
+  } catch {
+    // ignore malformed error bodies
+  }
+  const retryAfter = body.error?.details?.retry_after || parseIntHeader(response.headers.get('retry-after'), 30);
+  const limit = parseIntHeader(response.headers.get('x-ratelimit-limit'), 15);
+  const message = body.error?.message || body.detail || 'Maximum 15 research chats per minute reached.';
+  rateLimitManager.notify({
+    scope: 'chat:stream',
+    retryAfter,
+    limit,
+    message,
+    endpoint: `/api/v1/chat/sessions/${targetId}/chat`,
+  });
+  dispatch({
+    type: 'rate_limited',
+    turnId,
+    content: `**Chat limit reached.** ${message} You can send again in about ${retryAfter}s.`,
+    createdAt: now(),
+  });
+}
+
+function applySessionTitlePatch(queryClient: QueryClient, targetId: string, data: ChatStreamEvent) {
+  if (!data.done || (!data.session_title && !data.session_summary)) return;
+  queryClient.setQueryData(['sessions', targetId], (old: unknown) =>
+    patchSessionTitle(old, targetId, data.session_title, data.session_summary)
+  );
+  queryClient.setQueriesData({ queryKey: ['sessions'] }, (old: unknown) =>
+    patchSessionTitle(old, targetId, data.session_title, data.session_summary)
+  );
+}
+
+async function consumeSseStream(
+  body: ReadableStream<Uint8Array>,
+  targetId: string,
+  turnId: string,
+  dispatch: Dispatch<ChatAction>,
+  queryClient: QueryClient
+) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  const processLine = (line: string) => {
+    if (!line.startsWith('data: ')) return;
+    const raw = line.slice(6).trim();
+    if (!raw) return;
+    let data: ChatStreamEvent;
+    try {
+      data = JSON.parse(raw);
+    } catch (err) {
+      console.error('SSE parse error:', err);
+      return;
+    }
+    dispatch({ type: 'stream_event', turnId, event: data });
+    applySessionTitlePatch(queryClient, targetId, data);
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        if (buffer) {
+          for (const line of buffer.split('\n')) processLine(line);
+        }
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) processLine(line);
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+}
+
 /**
  * Streaming research chat for one session. Extracted from LandingChatWindow so the copilot drawer
  * can stay mounted (and keep streaming) while it is collapsed.
@@ -76,7 +210,7 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
   // the first message creates the session, but then it changes to the turn's own session and the reply carries on.
   useEffect(() => {
     const running = runningRef.current;
-    if (!running?.sessionId || running.sessionId === sessionId) return;
+    if (!running || running.sessionId === sessionId) return;
     running.controller.abort();
     runningRef.current = null;
     dispatch({ type: 'abandoned', turnId: running.id });
@@ -96,10 +230,7 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
   const send = useCallback(
     async (text: string) => {
       const content = text.trim();
-      if (!content || runningRef.current) return false;
-      if (isRateLimited) {
-        return false;
-      }
+      if (!content || runningRef.current || isRateLimited) return false;
 
       const turnId = crypto.randomUUID();
       const controller = new AbortController();
@@ -110,36 +241,25 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
       };
       dispatch({ type: 'begin', turnId, sessionId });
 
-      let targetId = sessionId;
-      if (!targetId) {
-        try {
-          const created = await sessionsApi.createSession({
-            title: content.slice(0, 48),
-            source_policy: 'source_first',
-          });
-          targetId = created.id;
-          queryClient.invalidateQueries({ queryKey: ['sessions'] });
-          if (controller.signal.aborted) {
-            release();
-            dispatch({ type: 'aborted', turnId });
-            return false;
-          }
-          running.sessionId = created.id;
-          onSessionCreated?.(created);
-        } catch (err) {
-          console.error('Failed to create a session for the copilot:', err);
-          release();
-          dispatch({ type: 'session_failed', turnId });
-          return false;
-        }
-      }
+      const targetId = await ensureChatSession({
+        sessionId,
+        content,
+        turnId,
+        running,
+        controller,
+        release,
+        dispatch,
+        queryClient,
+        onSessionCreated,
+      });
+      if (!targetId) return false;
 
       const now = () => new Date().toISOString();
       dispatch({
         type: 'request_started',
         turnId,
-        sessionId: targetId!,
-        userMessage: { id: crypto.randomUUID(), session_id: targetId!, role: 'user', content, status: 'sent', created_at: now() },
+        sessionId: targetId,
+        userMessage: { id: crypto.randomUUID(), session_id: targetId, role: 'user', content, status: 'sent', created_at: now() },
       });
 
       try {
@@ -154,71 +274,23 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
           body: JSON.stringify({ content }),
         });
 
+        if (response.status === 401) {
+          const hadToken = Boolean(localStorage.getItem('airw_token'));
+          localStorage.removeItem('airw_token');
+          if (hadToken) notifySessionExpired();
+          dispatch({ type: 'aborted', turnId });
+          return false;
+        }
+
         if (response.status === 429) {
-          let body: RateLimitBody = {};
-          try {
-            body = await response.json();
-          } catch {
-            // ignore malformed error bodies
-          }
-          const retryHeader = response.headers.get('retry-after');
-          const retryAfter = body.error?.details?.retry_after || (retryHeader ? parseInt(retryHeader, 10) : 30);
-          const limitHeader = response.headers.get('x-ratelimit-limit');
-          const message = body.error?.message || body.detail || 'Maximum 15 research chats per minute reached.';
-          rateLimitManager.notify({
-            scope: 'chat:stream',
-            retryAfter,
-            limit: limitHeader ? parseInt(limitHeader, 10) : 15,
-            message,
-            endpoint: `/api/v1/chat/sessions/${targetId}/chat`,
-          });
-          dispatch({
-            type: 'rate_limited',
-            turnId,
-            content: `**Chat limit reached.** ${message} You can send again in about ${retryAfter}s.`,
-            createdAt: now(),
-          });
+          await handleRateLimitedResponse(response, targetId, turnId, dispatch, now);
           return true;
         }
 
         if (!response.ok || !response.body) throw new Error(`Chat request failed (${response.status})`);
 
         dispatch({ type: 'stream_opened', turnId, createdAt: now() });
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            if (!line.startsWith('data: ')) continue;
-            const raw = line.slice(6).trim();
-            if (!raw) continue;
-            let data: ChatStreamEvent;
-            try {
-              data = JSON.parse(raw);
-            } catch (err) {
-              console.error('SSE parse error:', err);
-              continue;
-            }
-
-            dispatch({ type: 'stream_event', turnId, event: data });
-
-            if (data.done && (data.session_title || data.session_summary)) {
-              queryClient.setQueryData(['sessions', targetId], (old: unknown) =>
-                patchSessionTitle(old, targetId!, data.session_title, data.session_summary)
-              );
-              queryClient.setQueriesData({ queryKey: ['sessions'] }, (old: unknown) =>
-                patchSessionTitle(old, targetId!, data.session_title, data.session_summary)
-              );
-            }
-          }
-        }
+        await consumeSseStream(response.body, targetId, turnId, dispatch, queryClient);
         dispatch({ type: 'stream_closed', turnId, createdAt: now() });
       } catch (err) {
         if (controller.signal.aborted) {
@@ -229,8 +301,8 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
         }
       } finally {
         release();
-        queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        queryClient.invalidateQueries({ queryKey: ['chat', targetId] });
+        void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+        void queryClient.invalidateQueries({ queryKey: ['chat', targetId] });
       }
       return true;
     },

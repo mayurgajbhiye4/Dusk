@@ -116,3 +116,56 @@ async def test_memory_interact_endpoint_rejects_unknown_actions(
         headers={"Authorization": "Bearer t"},
     )
     assert res.status_code == 422
+
+
+def test_list_user_graphs_scopes_universal_and_document_summaries_to_user(monkeypatch):
+    calls = []
+    monkeypatch.setattr(graph_engine, "_execute_read", lambda q, p=None: calls.append((q, p)) or [])
+
+    graph_engine.list_user_graphs("user-a")
+    assert len(calls) == 3
+    for query, params in calls:
+        assert "$user_id" in query
+        assert params["user_id"] == "user-a"
+
+
+def test_cleanup_legacy_query_nodes_is_user_scoped_and_protects_documents(monkeypatch):
+    writes = []
+    monkeypatch.setattr(graph_engine, "_execute_write", lambda q, p=None: writes.append((q, p)))
+
+    UserMemoryStore("user-a").cleanup_legacy_query_nodes()
+    assert len(writes) == 1
+    query, params = writes[0]
+    assert "(:User {id: $user_id})" in query
+    assert "NOT t:User AND NOT t:Document" in query
+    assert params == {"user_id": "user-a"}
+
+
+@pytest.mark.asyncio
+async def test_post_session_source_for_foreign_session_returns_404_without_ingesting(
+    async_client: AsyncClient, signed_in, monkeypatch
+):
+    async def no_session(db, session_id, user_id):
+        return None
+
+    ingested = MagicMock()
+    monkeypatch.setattr("app.api.v1.sessions.get_session", no_session)
+    monkeypatch.setattr("app.services.source_service.create_source", ingested)
+
+    res = await async_client.post(
+        f"/api/v1/sessions/{uuid.uuid4()}/sources",
+        json={"url": "https://example.com/article"},
+        headers={"Authorization": "Bearer t"},
+    )
+    assert res.status_code == 404
+    ingested.assert_not_called()
+
+
+def test_memory_scope_filter_never_or_joins_across_tenants():
+    from app.services.memory_service import _build_memory_scope_filter
+
+    uid, sid = uuid.uuid4(), uuid.uuid4()
+    where_sql, params = _build_memory_scope_filter(session_id=sid, user_id=uid)
+    assert where_sql == "rs.user_id = :user_id"
+    assert params == {"user_id": uid}
+    assert "OR" not in where_sql

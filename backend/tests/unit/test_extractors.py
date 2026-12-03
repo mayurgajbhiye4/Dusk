@@ -193,9 +193,10 @@ async def test_ingest_corrects_the_source_type_to_the_format_found(serve, monkey
         source_service, "generate_embeddings", AsyncMock(side_effect=RuntimeError("stop"))
     )
     source = _url_source(SourceType.website)
+    db = _db()
 
     with pytest.raises(RuntimeError, match="stop"):
-        await source_service.ingest_source(_db(), source)
+        await source_service.ingest_source(db, source)
 
     assert source.source_type == SourceType.pdf
     assert source.content_text == "Scaling laws"

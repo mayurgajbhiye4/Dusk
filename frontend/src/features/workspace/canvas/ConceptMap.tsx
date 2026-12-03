@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
+import { useMemo, type CSSProperties } from 'react';
 import { Link2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { WorkspaceNode } from '../useWorkspaceData';
@@ -26,7 +26,6 @@ export interface ConceptMapProps {
   links: ViewLink[];
   nodeMark: (n: MapNode) => NodeMark;
   typeLabel: (n: MapNode) => string;
-  isLight: boolean;
   highlight: Set<string> | null;
   /** The concept in focus: hovered here or in the entity list, else the picked one. Its card is open. */
   focusRoot: string | null;
@@ -44,19 +43,28 @@ const MAX_SCALE = 1.15;
 // Never squeeze the map narrower than this to clear the inset; past it, the right side may run under the window
 const MIN_FIT_WIDTH = 320;
 
-/** How much a concept says on the map, from how connected it is there: hubs, linked concepts, and loose ones. */
-type Weight = 'hub' | 'linked' | 'loose';
+/**
+ * How much a concept says on the map, from how connected it is there. The core concepts, the few the map centres
+ * on, are always orange; hubs read heavier; linked concepts are plain and loose ones step back.
+ */
+type Weight = 'core' | 'hub' | 'linked' | 'loose';
 
 const WEIGHT_TEXT: Record<Weight, string> = {
-  hub: 'text-[14px] font-semibold text-[var(--ws-ink)]',
-  linked: 'text-[13px] font-medium text-[var(--ws-ink)]',
-  loose: 'text-[13px] font-normal text-[var(--ws-ink-soft)]',
+  core: 'text-[14px] font-semibold text-[var(--ws-accent-ink)]',
+  hub: 'text-[14px] font-semibold text-[var(--ws-ink)] hover:text-[var(--ws-ink)]',
+  linked: 'text-[13px] font-medium text-[var(--ws-ink)] hover:text-[var(--ws-ink)]',
+  loose: 'text-[13px] font-normal text-[var(--ws-ink-soft)] hover:text-[var(--ws-ink)]',
 };
 const WEIGHT_DOT: Record<Weight, string> = {
+  core: 'h-2.5 w-2.5 bg-[var(--ws-accent)] shadow-[0_0_0_3px_var(--ws-accent-wash),0_0_10px_var(--ws-accent)]',
   hub: 'h-2 w-2 bg-[var(--ws-ink-soft)]',
   linked: 'h-1.5 w-1.5 bg-[var(--ws-ink-faint)]',
   loose: 'h-1.5 w-1.5 bg-[var(--ws-ink-faint)] opacity-60',
 };
+// Core concepts: at least this many relations, at least this share of the most connected one's, and no more than this many
+const MIN_CORE_LINKS = 3;
+const CORE_SHARE = 0.8;
+const MAX_CORE = 3;
 // The map is laid out for the box's rough shape, so resizing a little doesn't move anything
 const ASPECT_STEP = 0.4;
 const MIN_ASPECT = 0.5;
@@ -75,7 +83,6 @@ export default function ConceptMap({
   links,
   nodeMark,
   typeLabel,
-  isLight,
   highlight,
   focusRoot,
   selectionId,
@@ -84,7 +91,7 @@ export default function ConceptMap({
   onNodeHover,
   onNodeClick,
   onBackgroundClick,
-}: ConceptMapProps) {
+}: Readonly<ConceptMapProps>) {
   // The part of the box left in view: the map is laid out for and centred in it
   const fitWidth = Math.max(Math.min(width, MIN_FIT_WIDTH), width - insetRight);
   const aspect = Math.round(clamp(fitWidth / Math.max(1, height), MIN_ASPECT, MAX_ASPECT) / ASPECT_STEP) * ASPECT_STEP;
@@ -102,17 +109,22 @@ export default function ConceptMap({
       counts.set(l.target, (counts.get(l.target) ?? 0) + 1);
     }
     const max = Math.max(0, ...counts.values());
+    // Core: related to more than two concepts and close to the most connected, the top few of those only
+    const core = new Set(
+      nodes
+        .filter((n) => (counts.get(n.id) ?? 0) >= MIN_CORE_LINKS && (counts.get(n.id) ?? 0) >= max * CORE_SHARE)
+        .sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || a.label.localeCompare(b.label))
+        .slice(0, MAX_CORE)
+        .map((n) => n.id)
+    );
     const weightOf = (id: string): Weight => {
       const n = counts.get(id) ?? 0;
+      if (core.has(id)) return 'core';
       if (n === 0) return 'loose';
-      return n >= 3 && n >= max * 0.6 ? 'hub' : 'linked';
+      return n >= MIN_CORE_LINKS && n >= max * 0.6 ? 'hub' : 'linked';
     };
     return new Map(nodes.map((n) => [n.id, weightOf(n.id)]));
   }, [links, nodes]);
-
-  const onClick = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (!(e.target as Element).closest('[data-pill]')) onBackgroundClick();
-  };
 
   const map = useMemo(() => {
     const isLit = (l: ViewLink) => focusRoot !== null && (l.source === focusRoot || l.target === focusRoot);
@@ -166,7 +178,7 @@ export default function ConceptMap({
                 left: label.x,
                 top: label.y,
                 // Agreement and opposition keep their color; every other relation is as quiet as its line
-                color: tone === 'neutral' ? undefined : relationColor(link.relationship, isLight),
+                color: tone === 'neutral' ? undefined : relationColor(link.relationship),
                 '--d': '260ms',
               } as CSSProperties}
             >
@@ -196,11 +208,11 @@ export default function ConceptMap({
               style={{ left: box.x, top: box.y, width: box.w, height: box.h, '--d': `${Math.min(i, 20) * 35}ms` } as CSSProperties}
               className={cn(
                 // Plain text and a dot; a halo in the panel's color keeps lines from running through the words
-                'ui-press absolute z-[2] flex cursor-pointer items-center justify-center gap-2 rounded-full px-3 text-left transition-[background-color,color,opacity] duration-200',
+                'ui-press pointer-events-auto absolute z-[2] flex cursor-pointer items-center justify-center gap-2 rounded-full px-3 text-left transition-[background-color,color,opacity] duration-200',
                 !reducedMotion && 'ui-in-pop',
                 selected
                   ? 'bg-[var(--ws-accent)] text-[14px] font-semibold text-[var(--ws-on-accent)] shadow-[0_0_0_4px_var(--ws-accent-wash)]'
-                  : cn(WEIGHT_TEXT[weight], 'hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] [text-shadow:0_0_4px_var(--ws-solid),0_0_10px_var(--ws-solid)]'),
+                  : cn(WEIGHT_TEXT[weight], 'hover:bg-[var(--ws-card-hover)] [text-shadow:0_0_4px_var(--ws-solid),0_0_10px_var(--ws-solid)]'),
                 dimmed && 'opacity-45'
               )}
             >
@@ -212,15 +224,22 @@ export default function ConceptMap({
         })}
       </>
     );
-  }, [focusRoot, highlight, isLight, layout, nodes, onNodeClick, onNodeHover, reducedMotion, selectionId, typeLabel, weights]);
+  }, [focusRoot, highlight, layout, nodes, onNodeClick, onNodeHover, reducedMotion, selectionId, typeLabel, weights]);
 
   const cardNode = focusRoot ? nodes.find((n) => n.id === focusRoot) : undefined;
   const cardBox = cardNode ? layout.pills.get(cardNode.id) : undefined;
 
   return (
-    <div className="absolute inset-0 select-none overflow-hidden" onClick={onClick}>
+    <div className="absolute inset-0 select-none overflow-hidden">
+      <button
+        type="button"
+        aria-label="Clear concept selection"
+        tabIndex={-1}
+        onClick={onBackgroundClick}
+        className="absolute inset-0 cursor-default"
+      />
       <div
-        className="absolute left-0 top-0 origin-top-left"
+        className="pointer-events-none absolute left-0 top-0 origin-top-left"
         style={{ width: layout.width, height: layout.height, transform: `translate(${left}px, ${top}px) scale(${scale})` }}
       >
         {map}
@@ -299,13 +318,13 @@ function ConceptCard({
   typeLabel,
   style,
   animate,
-}: {
+}: Readonly<{
   node: MapNode;
   mark: NodeMark;
   typeLabel: string;
   style: CSSProperties;
   animate: boolean;
-}) {
+}>) {
   const mentions = new Set(node.sourceIds).size;
   const mentioned = `Mentioned in ${mentions} ${mentions === 1 ? 'source' : 'sources'}`;
   return (

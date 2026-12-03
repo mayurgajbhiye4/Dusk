@@ -95,8 +95,9 @@ async def test_a_redirect_to_an_internal_address_is_not_followed(monkeypatch):
 
     monkeypatch.setattr(fetch.httpx, "AsyncClient", _client_with(handler))
 
+    extractor = web.WebExtractor()
     with pytest.raises(UnsafeURLError):
-        await web.WebExtractor().extract("https://public.example/start")
+        await extractor.extract("https://public.example/start")
     assert fetched == ["https://public.example/start"]
 
 
@@ -119,5 +120,6 @@ async def test_a_redirect_loop_stops(monkeypatch):
 
     monkeypatch.setattr(fetch.httpx, "AsyncClient", _client_with(handler))
 
+    extractor = web.WebExtractor()
     with pytest.raises(httpx.TooManyRedirects):
-        await web.WebExtractor().extract("https://public.example/start")
+        await extractor.extract("https://public.example/start")

@@ -26,7 +26,7 @@ export const LEFT_PANEL_TABS: readonly LeftPanelTab[] = ['sessions', 'sources'];
  */
 export function visibleWindows(open: readonly WindowId[], roomForAll: boolean): WindowId[] {
   if (roomForAll || open.length === 0) return [...open];
-  return open[open.length - 1] === 'sessions' ? ['sessions'] : open.filter((w) => w !== 'sessions');
+  return open.at(-1) === 'sessions' ? ['sessions'] : open.filter((w) => w !== 'sessions');
 }
 
 /** Open windows as saved by the browser, oldest first; anything unreadable gives `fallback`. */

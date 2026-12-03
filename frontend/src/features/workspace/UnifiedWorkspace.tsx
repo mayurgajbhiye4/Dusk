@@ -1,12 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Library, Maximize2, MessageSquare, Moon, Plus, Sun, X } from 'lucide-react';
+import { LayoutGrid, Maximize2, Plus, X } from 'lucide-react';
+import type { ChatMessage } from '@/api/chat';
 import { sessionsApi, type Session } from '@/api/sessions';
 import type { Source } from '@/api/sources';
 import LogoutConfirmPopover from '@/features/auth/LogoutConfirmPopover';
 import { useAuth } from '@/features/auth/useAuth';
 import { openAuthDialog } from '@/features/auth/authEvents';
-import { useTheme } from '@/features/theme';
 import { resolveReferencedSources, splitReferences } from '@/lib/citations';
 import { formatSessionTitle } from '@/lib/formatters';
 import { introDelay } from '@/lib/motion';
@@ -14,29 +22,25 @@ import { cn } from '@/lib/utils';
 import Wordmark from '@/components/brand/Wordmark';
 import { INGEST_STAGES } from '@/features/marketing/pipelineStages';
 import { useAddSource } from './canvas/AddSource';
+import type { AddSourceApi } from './canvas/addSourceOptions';
 import { BarDivider, FLOATING_BAR, FLOATING_HEADER_SPLIT, IconButton } from './FloatingBar';
 import GraphCanvas from './canvas/GraphCanvas';
 import MapSketch from './canvas/MapSketch';
 import { ALL_RELATIONS, nextCompare, type MapScope, type RelationFilter } from './canvas/graphView';
-import SourcesDock, { type EntityFocus } from './canvas/SourcesDock';
+import SourcesDock, { LIBRARY_SEARCH_ID, type EntityFocus, type LibraryAddState } from './canvas/SourcesDock';
 import CopilotChat, { type ComposerDraft } from './copilot/CopilotChat';
 import { useResearchChat } from './copilot/useResearchChat';
-import {
-  LEFT_PANEL_TABS,
-  parseCopilotMode,
-  parseOpenWindows,
-  visibleWindows,
-  type CopilotMode,
-  type LeftPanelTab,
-  type WindowId,
-} from './floatingWindows';
+import { type WindowId } from './floatingWindows';
 import { neighbourAfterClose, parseTabs, withTab, withoutTab, type SessionTab } from './openTabs';
-import SessionsRail from './SessionsRail';
 import SessionTabs from './SessionTabs';
+import SessionsBrowser from './SessionsBrowser';
 import PipelineStrip from './PipelineStrip';
 import WorkspaceBackdrop from './WorkspaceBackdrop';
-import { useSceneRotation } from './workspaceScenes';
-import SessionFlow from './flow/SessionFlow';
+import { useSceneRotation, useSceneTransition, useSessionsBrowserScene } from './workspaceScenes';
+import { CONTENT_TOP, EDGE, SOURCES_WIDTH } from './workspaceLayout';
+import SessionFlow, { type StudioMode } from './flow/SessionFlow';
+import UniversalSearch from './search/UniversalSearch';
+import { pickScopeSource, type SearchRow } from './search/searchRows';
 import type { FlowRow } from './flow/FlowSources';
 import { getSourceKind, getSourceTitle, KIND_META } from './sourceMeta';
 import type { SessionsList } from './useSessionsList';
@@ -48,6 +52,8 @@ import {
   useSessionSources,
   useSourceIngest,
   useSourceLookup,
+  type PendingSource,
+  type WorkspaceGraph,
 } from './useWorkspaceData';
 
 type SessionRef = { id: string; title: string };
@@ -58,26 +64,15 @@ interface UnifiedWorkspaceProps {
   onOpenSession: (session: SessionRef) => void;
   onNewConversation: () => void;
   onSessionDeleted: (sessionId: string) => void;
-  /** Goes up each time the sessions palette opens a session or starts new research. */
-  palettePicks: number;
 }
 
 const NOTHING_COMPARED: ReadonlySet<string> = new Set();
-const WINDOWS_KEY = 'scout_ws_windows';
-const LEFT_TAB_KEY = 'scout_ws_left_tab';
 const TABS_KEY = 'scout_ws_tabs';
-const COPILOT_MODE_KEY = 'scout_ws_copilot_mode';
-// The copilot's usual width; expanded, it grows to COPILOT_EXPANDED_WIDTH
-const COPILOT_WIDTH = 560;
-// Expanded, the copilot is this wide at most, and runs from under the top bar to the bottom
-const COPILOT_EXPANDED_WIDTH = 720;
-// Windows sit 12px in from the workspace's edges, and start 72px down, below the top bar
-const WINDOW_GAP = 12;
-const WINDOW_TOP = 72;
-// The map's controls sit this far in from the right edge: the flow's 32px padding plus the board's 16px
-const BOARD_RIGHT = 48;
-
-// The sessions/sources window floats below the top bar (top-3, h-12, then 12px)
+const SOURCES_COLLAPSED_KEY = 'scout_ws_sources_collapsed';
+const STUDIO_MODE_KEY = 'scout_ws_studio_mode';
+const STUDIO_COLLAPSED_KEY = 'scout_ws_studio_collapsed';
+const STUDIO_EXPANDED_KEY = 'scout_ws_studio_expanded';
+// The library overlay window, where there's no sources column for it to cover (below 1024px)
 const LEFT_PANEL_WIDTH = 340;
 const INTRO_MS = 1000;
 
@@ -88,15 +83,6 @@ function writePref(key: string, value: string) {
     localStorage.setItem(key, value);
   } catch {
     // storage unavailable (private mode); preferences just won't persist
-  }
-}
-
-function readLeftTab(): LeftPanelTab {
-  try {
-    const saved = localStorage.getItem(LEFT_TAB_KEY);
-    return (LEFT_PANEL_TABS as readonly string[]).includes(saved ?? '') ? (saved as LeftPanelTab) : 'sessions';
-  } catch {
-    return 'sessions';
   }
 }
 
@@ -119,137 +105,407 @@ function readTabs(): SessionTab[] {
   }
 }
 
-function readCopilotMode(): CopilotMode {
+function readBoolPref(key: string, fallback: boolean): boolean {
   try {
-    return parseCopilotMode(localStorage.getItem(COPILOT_MODE_KEY));
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return raw === 'true';
+  } catch {
+    return fallback;
+  }
+}
+
+function readStudioMode(): StudioMode {
+  try {
+    const saved = localStorage.getItem(STUDIO_MODE_KEY);
+    if (saved === 'normal' || saved === 'collapsed' || saved === 'expanded') return saved;
+    if (localStorage.getItem(STUDIO_COLLAPSED_KEY) === 'true') return 'collapsed';
+    if (localStorage.getItem(STUDIO_EXPANDED_KEY) === 'true') return 'expanded';
+    return 'normal';
   } catch {
     return 'normal';
   }
 }
 
-function readOpenWindows(): WindowId[] {
-  try {
-    return parseOpenWindows(localStorage.getItem(WINDOWS_KEY), ['copilot']);
-  } catch {
-    return ['copilot'];
+function focusElementById(id: string) {
+  requestAnimationFrame(() => document.getElementById(id)?.focus());
+}
+
+function resolveSyncedTabs(
+  tabs: SessionTab[],
+  sessionId: string | null,
+  activeTabTitle: string,
+  isAuthenticated: boolean,
+  closedTabId: string | null
+): SessionTab[] {
+  if (!isAuthenticated) return tabs.length > 0 ? [] : tabs;
+  if (!sessionId || sessionId === closedTabId) return tabs;
+  return withTab(tabs, { id: sessionId, title: activeTabTitle });
+}
+
+function openNeighbourOrNew(
+  neighbour: SessionTab | null,
+  onOpenSession: (session: SessionRef) => void,
+  onNewConversation: () => void
+) {
+  if (neighbour) onOpenSession(neighbour);
+  else onNewConversation();
+}
+
+function resolveActiveTabTitle(sessionId: string | null, chatTitle: string | undefined, sessions: Session[]): string {
+  if (!sessionId) return '';
+  return chatTitle ?? sessions.find((s) => s.id === sessionId)?.title ?? '';
+}
+
+function collectNeededSourceIds(
+  selectedSourceId: string | null,
+  messages: ChatMessage[],
+  graph: WorkspaceGraph,
+  selectedEntity: EntityFocus | null
+): Set<string> {
+  const ids = new Set<string>();
+  if (selectedSourceId) ids.add(selectedSourceId);
+  for (const m of messages) {
+    for (const c of m.citations ?? []) {
+      if (c.source_id) ids.add(c.source_id);
+    }
+  }
+  if (selectedEntity) {
+    const node = graph.nodes.find((n) => n.id === selectedEntity.id);
+    node?.sourceIds.slice(0, 50).forEach((id) => ids.add(id));
+  }
+  return ids;
+}
+
+function buildEntityCountBySource(graph: WorkspaceGraph): Map<string, number> {
+  const counts = new Map<string, number>();
+  graph.entitiesBySource.forEach((set, id) => counts.set(id, set.size));
+  return counts;
+}
+
+function getFocusSourceIds(graph: WorkspaceGraph, selectedEntity: EntityFocus | null): Set<string> | null {
+  if (!selectedEntity) return null;
+  const node = graph.nodes.find((n) => n.id === selectedEntity.id);
+  return new Set(node?.sourceIds ?? []);
+}
+
+function buildConceptsByLabel(graph: WorkspaceGraph): Map<string, EntityFocus> {
+  const concepts = new Map<string, EntityFocus>();
+  graph.nodes.forEach((n) => {
+    if (n.isSource || n.isUser) return;
+    const key = n.label.trim().toLowerCase();
+    if (!concepts.has(key)) concepts.set(key, { id: n.id, name: n.label, type: n.type });
+  });
+  return concepts;
+}
+
+function resolveSelectedSourceId(
+  selectedSourceIdState: string | null,
+  sourcesById: Map<string, Source>,
+  isResolving: (id: string) => boolean
+): string | null {
+  if (!selectedSourceIdState) return null;
+  return sourcesById.has(selectedSourceIdState) || isResolving(selectedSourceIdState) ? selectedSourceIdState : null;
+}
+
+function filterComparedIds(
+  compared: { sessionId: string | null; ids: ReadonlySet<string> },
+  sessionId: string | null,
+  sessionSourceIds: ReadonlySet<string>
+): Set<string> {
+  if (compared.sessionId !== sessionId) return new Set<string>();
+  const live = [...compared.ids].filter((id) => sessionSourceIds.has(id));
+  return new Set(live.length >= 2 ? live : []);
+}
+
+function buildMapScope(
+  comparedIds: Set<string>,
+  selectedSource: Source | null,
+  sessionId: string | null,
+  sessionTitle: string,
+  sessionSourceIds: Set<string>
+): MapScope | null {
+  if (comparedIds.size > 0) return { kind: 'compare', title: `Comparing ${comparedIds.size} sources`, sourceIds: comparedIds };
+  if (selectedSource) return { kind: 'source', title: getSourceTitle(selectedSource), sourceIds: new Set([selectedSource.id]) };
+  if (sessionId) return { kind: 'session', title: sessionTitle, sourceIds: sessionSourceIds };
+  return null;
+}
+
+function buildScopeKey(mapScope: MapScope | null): string {
+  if (!mapScope) return '';
+  return `${mapScope.kind}:${[...mapScope.sourceIds].sort((a, b) => a.localeCompare(b)).join(',')}`;
+}
+
+function buildFlowRows(
+  sources: Source[],
+  pending: PendingSource[],
+  entityCountBySource: Map<string, number>,
+  sessionId: string | null
+): FlowRow[] {
+  const added = sources.map((s) => ({
+    id: s.id,
+    sourceId: s.id,
+    kind: getSourceKind(s),
+    title: getSourceTitle(s),
+    origin: sourceOrigin(s),
+    conceptCount: entityCountBySource.get(s.id) ?? 0,
+  }));
+  // A finished one stays until the session's list has it, so the row doesn't blink out in between.
+  // Newest first, like the list, so they sit above the pages still to load
+  const inFlight = pending
+    .filter(
+      (p) =>
+        (p.targetSessionId ?? null) === sessionId &&
+        (p.status !== 'ready' || !added.some((s) => s.title === p.title))
+    )
+    .map((p) => ({ id: `pending:${p.tempId}`, kind: p.kind, title: p.title, origin: '', pending: p }));
+  return [...inFlight, ...added];
+}
+
+function buildCitedIndex(
+  messages: ChatMessage[],
+  status: string,
+  sessionSourceIds: ReadonlySet<string>
+): Map<string, number> {
+  const byId = new Map<string, number>();
+  const last = [...messages].reverse().find((m) => m.role === 'assistant');
+  if (!last || status !== 'idle') return byId;
+  const refs = resolveReferencedSources(last.citations ?? [], splitReferences(last.content).body);
+  for (const ref of refs) {
+    if (ref.sourceId && sessionSourceIds.has(ref.sourceId) && !byId.has(ref.sourceId)) {
+      byId.set(ref.sourceId, ref.displayIndex);
+    }
+  }
+  return byId;
+}
+
+function buildLitIds(
+  hoveredSourceId: string | null,
+  selectedSourceId: string | null,
+  comparedIds: ReadonlySet<string>,
+  focusSourceIds: ReadonlySet<string> | null
+): Set<string> {
+  const set = new Set<string>();
+  if (hoveredSourceId) set.add(hoveredSourceId);
+  if (selectedSourceId) set.add(selectedSourceId);
+  comparedIds.forEach((id) => set.add(id));
+  focusSourceIds?.forEach((id) => set.add(id));
+  return set;
+}
+
+function getIngestStatus(ingesting: Array<PendingSource & { status: 'ingesting' }>) {
+  const mapping = ingesting.length > 0;
+  const stage = ingesting.some((p) => p.phase === 'reading') ? 0 : 1;
+  let copy = stage === 0 ? 'Reading your source…' : 'Indexing passages…';
+  if (ingesting.length > 1) copy = `Mapping ${ingesting.length} sources…`;
+  return { mapping, stage, copy };
+}
+
+function boardEmptyMessage(mapping: boolean, ingestCopy: string, hasSources: boolean): string {
+  if (mapping) return ingestCopy;
+  return hasSources ? "These sources aren't mapped yet." : 'Paste a link or add a source to map its concepts.';
+}
+
+function getLibraryWindowStyle(floating: boolean, roomForAll: boolean, intro?: CSSProperties): CSSProperties {
+  if (!floating) return SHEET_INSET;
+  return {
+    left: EDGE,
+    top: CONTENT_TOP,
+    bottom: EDGE,
+    width: roomForAll ? SOURCES_WIDTH : LEFT_PANEL_WIDTH,
+    maxWidth: `calc(100% - ${EDGE * 2}px)`,
+    ...intro,
+  };
+}
+
+function resolveSessionTitle(sessionId: string | null, rawTitle: string | undefined): string {
+  if (!sessionId) return 'New research';
+  return formatSessionTitle(rawTitle) || 'Research session';
+}
+
+function getIngestingPending(pending: PendingSource[]): Array<PendingSource & { status: 'ingesting' }> {
+  return pending.flatMap((p) => (p.status === 'ingesting' ? [p] : []));
+}
+
+function isPromptBoxMode(sessionId: string | null, messageCount: number, chatStatus: string): boolean {
+  return !sessionId && messageCount === 0 && chatStatus === 'idle';
+}
+
+function canReturnToSession(sessionId: string | null, selectedSource: Source | null, comparedCount: number): boolean {
+  return Boolean(sessionId && (selectedSource || comparedCount > 0));
+}
+
+function computeTotalSources(sessionId: string | null, sessionSourceIdCount: number, loadedCount: number): number {
+  return sessionId ? Math.max(sessionSourceIdCount, loadedCount) : 0;
+}
+
+function getDropCooldown(addSource: AddSourceApi): number {
+  return addSource.disabled ? addSource.cooldownSec : 0;
+}
+
+function dropSourcesOnMap(data: DataTransfer, addSource: AddSourceApi) {
+  return addSource.dropSources(data);
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));
+}
+
+interface SearchPickHandlers {
+  openSession: (session: SessionRef) => void;
+  selectSource: (id: string | null) => void;
+  mapScopeSourceIds: ReadonlySet<string>;
+  sessionSourceIds: ReadonlySet<string>;
+  draftAboutConcept: (name: string) => void;
+  setSelectedEntity: (entity: EntityFocus | null) => void;
+}
+
+function dispatchSearchResult(row: SearchRow, handlers: SearchPickHandlers) {
+  if (row.kind === 'session') {
+    handlers.openSession({ id: row.session.id, title: row.session.title });
+    return;
+  }
+  if (row.kind === 'source') {
+    handlers.selectSource(row.source.id);
+    return;
+  }
+  const entity = row.kind === 'relation' ? row.relation.source : row.entity;
+  const sourceIds = row.kind === 'relation' ? row.relation.source_ids : row.entity.source_ids;
+  const scope = pickScopeSource(sourceIds, handlers.mapScopeSourceIds, handlers.sessionSourceIds);
+  if (!scope) {
+    // Nothing of the user's holds it any longer, so there's no map to show it on: ask about it instead
+    handlers.draftAboutConcept(entity.label);
+    return;
+  }
+  if (!scope.alreadyShown) handlers.selectSource(scope.sourceId);
+  handlers.setSelectedEntity({ id: entity.id, name: entity.label, type: entity.type });
+}
+
+interface WorkspaceShortcutOptions {
+  chatStatus: string;
+  stopChat: () => void;
+  focusCopilot: () => void;
+  clearSelection: () => void;
+  hasSelection: boolean;
+  libraryOpen: boolean;
+  closeLibrary: () => void;
+  toggleSourcesCollapsed: () => void;
+}
+
+function handleEscapeKey(e: KeyboardEvent, opts: WorkspaceShortcutOptions) {
+  if (opts.chatStatus !== 'idle') {
+    opts.stopChat();
+  } else if (opts.libraryOpen) {
+    opts.closeLibrary();
+  } else if (!isTypingTarget(e.target) && opts.hasSelection) {
+    opts.clearSelection();
   }
 }
 
-/**
- * The research home: the session as one flow, its sources feeding the knowledge map, which runs to the right edge.
- * The sessions kept open are tabs in the top bar. The full session history or the sources library (one at a time, each
- * with a launcher in the top bar) floats over the map on the left. The Research Copilot floats over the map's bottom right, Linear style: it can be widened to
- * full height, minimized to a pill in the corner, or closed (the top bar's Ask button brings it back). Below 768px each
- * window opens as a sheet.
- */
-export default function UnifiedWorkspace({
-  sessionId,
-  sessionsList,
-  onOpenSession,
-  onNewConversation,
-  onSessionDeleted,
-  palettePicks,
-}: UnifiedWorkspaceProps) {
-  const { isAuthenticated, user, logout } = useAuth();
-  const { theme, toggleTheme } = useTheme();
-  const roomForAll = useMediaQuery('(min-width: 1024px)');
-  const floating = useMediaQuery('(min-width: 768px)');
-
-  // ── Windows: the open ones, oldest first (remembered), and the one sheet on narrow screens ──
-  const [openWindows, setOpenWindows] = useState<WindowId[]>(readOpenWindows);
-  const [sheet, setSheet] = useState<WindowId | null>(null);
-  const [leftTab, setLeftTab] = useState<LeftPanelTab>(readLeftTab);
-  const [copilotMode, setCopilotMode] = useState<CopilotMode>(readCopilotMode);
-
-  useEffect(() => writePref(WINDOWS_KEY, JSON.stringify(openWindows)), [openWindows]);
-  useEffect(() => writePref(LEFT_TAB_KEY, leftTab), [leftTab]);
-  useEffect(() => writePref(COPILOT_MODE_KEY, copilotMode), [copilotMode]);
-
-  const shown = useMemo(
-    () => (floating ? visibleWindows(openWindows, roomForAll) : sheet ? [sheet] : []),
-    [floating, openWindows, roomForAll, sheet]
-  );
-  const leftShown = shown.includes('sessions');
-  // The copilot is either up as a window or folded into its pill. On a phone the pill shows whenever no sheet is up.
-  const copilotMinimized = copilotMode === 'minimized';
-  const copilotExpanded = floating && copilotMode === 'expanded';
-  const copilotShown = shown.includes('copilot') && !copilotMinimized;
-  const copilotPill = copilotMinimized && (floating ? shown.includes('copilot') : sheet === null);
-
-  // Opening the copilot, from anywhere, also brings it back out of its pill
-  const openWindow = useCallback((id: WindowId) => {
-    if (id === 'copilot') setCopilotMode((m) => (m === 'minimized' ? 'normal' : m));
-    if (floating) setOpenWindows((prev) => [...prev.filter((w) => w !== id), id]);
-    else setSheet(id);
-  }, [floating]);
-
-  const closeWindow = useCallback((id: WindowId) => {
-    // A closed copilot leaves no pill behind, and reopens at the size it had
-    if (id === 'copilot') setCopilotMode((m) => (m === 'minimized' ? 'normal' : m));
-    if (floating) setOpenWindows((prev) => prev.filter((w) => w !== id));
-    else setSheet((s) => (s === id ? null : s));
-  }, [floating]);
-
-  // Minimizing keeps the copilot among the open windows (on a phone, folds its sheet away) and hands focus to the pill
-  const minimizeCopilot = useCallback(() => {
-    setCopilotMode('minimized');
-    if (!floating) setSheet((s) => (s === 'copilot' ? null : s));
-    requestAnimationFrame(() => document.getElementById('copilot-pill')?.focus());
-  }, [floating]);
-
-  // A pick in the sessions palette ends the list's job just as a pick in the list does
-  const [seenPalettePicks, setSeenPalettePicks] = useState(palettePicks);
-  if (palettePicks !== seenPalettePicks) {
-    setSeenPalettePicks(palettePicks);
-    closeWindow('sessions');
+function handleWorkspaceKeyDown(e: KeyboardEvent, opts: WorkspaceShortcutOptions) {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    opts.toggleSourcesCollapsed();
+    return;
   }
+  if (mod && e.key.toLowerCase() === 'j') {
+    e.preventDefault();
+    opts.focusCopilot();
+    return;
+  }
+  if (e.key === 'Escape' && !e.defaultPrevented) {
+    handleEscapeKey(e, opts);
+  }
+}
 
-  // The left window shows sessions or sources; opening it on one switches to that one
-  const openPanel = useCallback((tab: LeftPanelTab) => {
-    setLeftTab(tab);
-    openWindow('sessions');
-  }, [openWindow]);
+function useSidebarPrefs(closeLibrary: () => void) {
+  const [sourcesCollapsed, setSourcesCollapsed] = useState<boolean>(() => readBoolPref(SOURCES_COLLAPSED_KEY, false));
+  const [studioMode, setStudioMode] = useState<StudioMode>(readStudioMode);
 
-  // One launcher for both: it reopens the window on whichever one was showing last, or folds it away
-  const toggleLeftWindow = () => {
-    if (leftShown) closeWindow('sessions');
-    else openWindow('sessions');
+  useEffect(() => writePref(SOURCES_COLLAPSED_KEY, String(sourcesCollapsed)), [sourcesCollapsed]);
+  useEffect(() => writePref(STUDIO_MODE_KEY, studioMode), [studioMode]);
+
+  const toggleSourcesCollapsed = useCallback(() => {
+    setSourcesCollapsed((prev) => {
+      const next = !prev;
+      focusElementById(next ? 'sources-rail-toggle' : 'sources-collapse-toggle');
+      return next;
+    });
+  }, []);
+
+  const toggleStudioCollapsed = useCallback(() => {
+    setStudioMode((prev) => {
+      const next: StudioMode = prev === 'collapsed' ? 'normal' : 'collapsed';
+      focusElementById(next === 'collapsed' ? 'studio-rail-toggle' : 'studio-collapse-toggle');
+      return next;
+    });
+  }, []);
+
+  const toggleStudioExpanded = useCallback(() => {
+    setStudioMode((prev) => (prev === 'expanded' ? 'normal' : 'expanded'));
+  }, []);
+
+  const expandStudio = useCallback(() => {
+    setStudioMode('expanded');
+  }, []);
+
+  const expandToSources = useCallback(() => {
+    closeLibrary();
+    setSourcesCollapsed(false);
+  }, [closeLibrary]);
+
+  return {
+    sourcesCollapsed,
+    studioMode,
+    toggleSourcesCollapsed,
+    toggleStudioCollapsed,
+    toggleStudioExpanded,
+    expandStudio,
+    expandToSources,
   };
+}
 
-  // The switch sits in each panel's header and the old panel hides, so focus follows to the switch in the new one
-  const switchLeftTab = (tab: LeftPanelTab) => {
-    setLeftTab(tab);
-    requestAnimationFrame(() => document.getElementById(leftSwitchDomId(tab, tab))?.focus());
-  };
-  const leftSwitch = (panel: LeftPanelTab) => <LeftPanelSwitch panel={panel} active={leftTab} onSwitch={switchLeftTab} />;
-
+function useIntroTiming() {
   // Windows open on load stagger in after the top bar; ones opened later open straight away
   const [introDone, setIntroDone] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(() => setIntroDone(true), INTRO_MS);
     return () => window.clearTimeout(t);
   }, []);
-  const intro = (ms: number) => (introDone ? undefined : introDelay(ms));
+  return (ms: number) => (introDone ? undefined : introDelay(ms));
+}
 
-  // The map renders its caption and controls under its board, and the picked concept's card in the message box
-  const [dockSlot, setDockSlot] = useState<HTMLDivElement | null>(null);
-  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
-  const [inspectorSlot, setInspectorSlot] = useState<HTMLDivElement | null>(null);
+function useWorkspaceWindows() {
+  const roomForAll = useMediaQuery('(min-width: 1024px)');
+  const floating = useMediaQuery('(min-width: 768px)');
+  const [libraryOpen, setLibraryOpen] = useState(false);
 
-  // ── Cross-highlight state shared by sources, map and chat ──
-  const [hoveredSourceId, setHoveredSourceId] = useState<string | null>(null);
-  const [selectedSourceIdState, setSelectedSourceId] = useState<string | null>(null);
-  // Sources picked to compare belong to the session they were picked in
-  const [compared, setCompared] = useState({ sessionId: null as string | null, ids: NOTHING_COMPARED });
-  const [selectedEntity, setSelectedEntity] = useState<EntityFocus | null>(null);
-  const [draft, setDraft] = useState<ComposerDraft | null>(null);
+  const openLibrary = useCallback(() => {
+    setLibraryOpen(true);
+    focusElementById(LIBRARY_SEARCH_ID);
+  }, []);
 
-  // ── Data ──
-  const knowledge = useKnowledgeGraph(isAuthenticated);
-  const relations = useRebuildRelations();
-  const sessionSourceIds = useSessionSourceIds(sessionId);
-  const sessionSources = useSessionSources(isAuthenticated ? sessionId : null);
+  const closeLibrary = useCallback(() => {
+    setLibraryOpen(false);
+  }, []);
 
+  const focusCopilot = useCallback(() => {
+    focusElementById('copilot-input');
+  }, []);
+
+  return {
+    roomForAll,
+    floating,
+    libraryOpen,
+    openLibrary,
+    closeLibrary,
+    focusCopilot,
+  };
+}
+
+function useSessionCreation(sessionId: string | null, onOpenSession: (session: SessionRef) => void) {
   // A source added before there's a session starts one, so everything from the first action on is one session.
   // Quick drops share the one being created.
   const queryClient = useQueryClient();
@@ -257,11 +513,11 @@ export default function UnifiedWorkspace({
   useEffect(() => {
     creatingSession.current = null;
   }, [sessionId]);
-  const ensureSession = useCallback(
+  return useCallback(
     (title: string) => {
       if (creatingSession.current) return creatingSession.current;
       const promise = sessionsApi.createSession({ title: title.slice(0, 48), source_policy: 'source_first' }).then((created) => {
-        queryClient.invalidateQueries({ queryKey: ['sessions'] });
+        void queryClient.invalidateQueries({ queryKey: ['sessions'] });
         onOpenSession(created);
         return created.id;
       });
@@ -273,25 +529,56 @@ export default function UnifiedWorkspace({
     },
     [onOpenSession, queryClient]
   );
-  const ingest = useSourceIngest(sessionId, ensureSession);
-  const addSource = useAddSource(ingest.ingest);
-  const chat = useResearchChat({ sessionId, onSessionCreated: (s: Session) => onOpenSession(s) });
+}
 
+function useLibraryAdd(sessionId: string | null, ensureSession: (title: string) => Promise<string>) {
+  const queryClient = useQueryClient();
+  // Adding a source from your library: to the open session, or to a new one started for it, like a dropped link
+  const [libraryAdd, setLibraryAdd] = useState<LibraryAddState>({ status: 'idle' });
+  const addFromLibrary = useCallback(
+    async (source: Source) => {
+      setLibraryAdd({ status: 'adding', sourceId: source.id });
+      try {
+        const target = sessionId ?? (await ensureSession(getSourceTitle(source)));
+        await sessionsApi.addLibrarySource(target, source.id);
+        // The card keeps "Adding…" until the session's list has it, so it goes straight to "In this session"
+        await queryClient.invalidateQueries({ queryKey: ['session-sources', target] });
+        void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+        setLibraryAdd({ status: 'idle' });
+      } catch {
+        setLibraryAdd({ status: 'error', sourceId: source.id, message: "Couldn't add it to this session. Try again." });
+      }
+    },
+    [ensureSession, queryClient, sessionId]
+  );
+  return { libraryAdd, addFromLibrary };
+}
+
+function useOpenSessionTabs({
+  isAuthenticated,
+  sessionId,
+  activeTabTitle,
+  onOpenSession,
+  onNewConversation,
+  onSessionDeleted,
+}: {
+  isAuthenticated: boolean;
+  sessionId: string | null;
+  activeTabTitle: string;
+  onOpenSession: (session: SessionRef) => void;
+  onNewConversation: () => void;
+  onSessionDeleted: (sessionId: string) => void;
+}) {
   // ── Tabs: the sessions kept open (remembered). The open session is always one of them, however it was opened ──
   const [tabs, setTabs] = useState<SessionTab[]>(readTabs);
   // The tab just closed, until the URL has moved off its session; without it the rule above would put it straight back
   const [closedTabId, setClosedTabId] = useState<string | null>(null);
   useEffect(() => writePref(TABS_KEY, JSON.stringify(tabs)), [tabs]);
-  const activeTabTitle = sessionId
-    ? chat.session?.title ?? sessionsList.sessions.find((s) => s.id === sessionId)?.title ?? ''
-    : '';
+
   if (closedTabId && closedTabId !== sessionId) {
     setClosedTabId(null);
-  } else if (!isAuthenticated) {
-    // Signing out closes them, so the next person to sign in here doesn't see their titles
-    if (tabs.length > 0) setTabs([]);
-  } else if (sessionId && sessionId !== closedTabId) {
-    const next = withTab(tabs, { id: sessionId, title: activeTabTitle });
+  } else {
+    const next = resolveSyncedTabs(tabs, sessionId, activeTabTitle, isAuthenticated, closedTabId);
     if (next !== tabs) setTabs(next);
   }
 
@@ -305,8 +592,7 @@ export default function UnifiedWorkspace({
     const neighbour = neighbourAfterClose(tabs, id);
     dropTab(id);
     if (id !== sessionId) return;
-    if (neighbour) onOpenSession(neighbour);
-    else onNewConversation();
+    openNeighbourOrNew(neighbour, onOpenSession, onNewConversation);
   };
 
   const sessionDeleted = (id: string) => {
@@ -314,64 +600,67 @@ export default function UnifiedWorkspace({
     onSessionDeleted(id);
   };
 
-  // Finished ones linger in the copilot's status list, but the library already lists them
-  const dockPending = useMemo(() => ingest.pending.filter((p) => p.status !== 'ready'), [ingest.pending]);
+  return { tabs, closeTab, sessionDeleted };
+}
+
+type SourceSelection =
+  | { kind: 'none' }
+  | { kind: 'single'; sourceId: string }
+  | { kind: 'compare'; sessionId: string | null; ids: ReadonlySet<string> };
+
+const NO_SOURCE_SELECTION: SourceSelection = { kind: 'none' };
+
+function useWorkspaceSelection(
+  isAuthenticated: boolean,
+  sessionId: string | null,
+  sessionSourceIds: ReadonlySet<string>,
+  messages: ChatMessage[],
+  graph: WorkspaceGraph
+) {
+  // ── Cross-highlight state shared by sources, map and chat ──
+  const [hoveredSourceId, setHoveredSourceId] = useState<string | null>(null);
+  // Source selection is mutually exclusive: none, one source, or two+ sources compared in a session
+  const [sourceSelection, setSourceSelection] = useState<SourceSelection>(NO_SOURCE_SELECTION);
+  const [selectedEntity, setSelectedEntity] = useState<EntityFocus | null>(null);
+
+  const selectedSourceIdState = sourceSelection.kind === 'single' ? sourceSelection.sourceId : null;
+
   // Sources the chat, the map's inspector or the selection point at; any no list has loaded yet are fetched by id
-  const neededSourceIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (selectedSourceIdState) ids.add(selectedSourceIdState);
-    for (const m of chat.messages) for (const c of m.citations ?? []) if (c.source_id) ids.add(c.source_id);
-    if (selectedEntity) {
-      const node = knowledge.graph.nodes.find((n) => n.id === selectedEntity.id);
-      node?.sourceIds.slice(0, 50).forEach((id) => ids.add(id));
-    }
-    return ids;
-  }, [chat.messages, knowledge.graph, selectedEntity, selectedSourceIdState]);
+  const neededSourceIds = useMemo(
+    () => collectNeededSourceIds(selectedSourceIdState, messages, graph, selectedEntity),
+    [messages, graph, selectedEntity, selectedSourceIdState]
+  );
   const { sourcesById, isResolving } = useSourceLookup(isAuthenticated, neededSourceIds);
-  const entityCountBySource = useMemo(() => {
-    const m = new Map<string, number>();
-    knowledge.graph.entitiesBySource.forEach((set, id) => m.set(id, set.size));
-    return m;
-  }, [knowledge.graph]);
-  const focusSourceIds = useMemo(() => {
-    if (!selectedEntity) return null;
-    const node = knowledge.graph.nodes.find((n) => n.id === selectedEntity.id);
-    return new Set(node?.sourceIds ?? []);
-  }, [knowledge.graph, selectedEntity]);
-  // Concepts named in an answer, matched to the knowledge map by name so the answer can show them there
-  const conceptsByLabel = useMemo(() => {
-    const m = new Map<string, EntityFocus>();
-    knowledge.graph.nodes.forEach((n) => {
-      if (n.isSource || n.isUser) return;
-      const key = n.label.trim().toLowerCase();
-      if (!m.has(key)) m.set(key, { id: n.id, name: n.label, type: n.type });
-    });
-    return m;
-  }, [knowledge.graph]);
-  const findConcept = useCallback((label: string) => conceptsByLabel.get(label.trim().toLowerCase()) ?? null, [conceptsByLabel]);
+  const focusSourceIds = useMemo(() => getFocusSourceIds(graph, selectedEntity), [graph, selectedEntity]);
+
   // Selections pointing at deleted sources are treated as cleared.
-  const selectedSourceId =
-    selectedSourceIdState && (sourcesById.has(selectedSourceIdState) || isResolving(selectedSourceIdState)) ? selectedSourceIdState : null;
+  const selectedSourceId = resolveSelectedSourceId(selectedSourceIdState, sourcesById, isResolving);
   const selectedSource = selectedSourceId ? sourcesById.get(selectedSourceId) ?? null : null;
 
   // Only sources still in this session count, and it takes two to compare
-  const comparedIds = useMemo(() => {
-    if (compared.sessionId !== sessionId) return new Set<string>();
-    const live = [...compared.ids].filter((id) => sessionSourceIds.has(id));
-    return new Set(live.length >= 2 ? live : []);
-  }, [compared, sessionId, sessionSourceIds]);
+  const comparedIds = useMemo(
+    () =>
+      sourceSelection.kind === 'compare'
+        ? filterComparedIds(sourceSelection, sessionId, sessionSourceIds)
+        : new Set<string>(),
+    [sourceSelection, sessionId, sessionSourceIds]
+  );
 
   // Picking a source (or none) ends a comparison. Comparing only changes the map; the chat stays on the whole session.
   const selectSource = useCallback((id: string | null) => {
-    setCompared({ sessionId: null, ids: NOTHING_COMPARED });
-    setSelectedSourceId(id);
+    setSourceSelection(id ? { kind: 'single', sourceId: id } : NO_SOURCE_SELECTION);
   }, []);
 
   const toggleCompare = useCallback(
     (id: string) => {
       const next = nextCompare(comparedIds, selectedSourceId, id);
-      setCompared({ sessionId, ids: next.compared });
-      setSelectedSourceId(next.selected);
+      if (next.compared.size >= 2) {
+        setSourceSelection({ kind: 'compare', sessionId, ids: next.compared });
+      } else if (next.selected) {
+        setSourceSelection({ kind: 'single', sourceId: next.selected });
+      } else {
+        setSourceSelection(NO_SOURCE_SELECTION);
+      }
     },
     [comparedIds, selectedSourceId, sessionId]
   );
@@ -385,218 +674,525 @@ export default function UnifiedWorkspace({
     [selectSource, selectedSourceId]
   );
 
-  const askCopilot = useCallback((text: string) => {
-    setDraft({ text, nonce: Date.now() });
-    openWindow('copilot');
-  }, [openWindow]);
+  const clearSelection = useCallback(() => {
+    setSelectedEntity(null);
+    selectSource(null);
+  }, [selectSource]);
 
-  // A concept picked on the map: the chat opens with a question about it, ready to send, unless one is being typed
-  const draftAboutConcept = useCallback((name: string) => {
-    setDraft({ text: `Explain "${name}" using my sources`, nonce: Date.now(), keepTyped: true });
-    openWindow('copilot');
-  }, [openWindow]);
+  const hasSelection = Boolean(selectedEntity || selectedSourceId || comparedIds.size > 0);
 
-  const focusCopilot = useCallback(() => {
-    openWindow('copilot');
-    requestAnimationFrame(() => document.getElementById('copilot-input')?.focus());
-  }, [openWindow]);
-
-  // The top bar's Ask button: brings the copilot up, or folds it into its pill when it's already up
-  const toggleCopilot = useCallback(() => {
-    if (copilotShown) minimizeCopilot();
-    else focusCopilot();
-  }, [copilotShown, focusCopilot, minimizeCopilot]);
-
-  // Dropping sources on the map brings up the copilot, where they're read and indexed
-  const dropOnMap = (data: DataTransfer) => {
-    const result = addSource.dropSources(data);
-    if (result.added > 0) openWindow('copilot');
-    return result;
+  return {
+    hoveredSourceId,
+    setHoveredSourceId,
+    selectedSourceId,
+    selectedSource,
+    comparedIds,
+    selectedEntity,
+    setSelectedEntity,
+    sourcesById,
+    focusSourceIds,
+    selectSource,
+    toggleCompare,
+    onSourceRemoved,
+    clearSelection,
+    hasSelection,
   };
+}
 
-  // Links pasted on the workspace land on the map, and show up in the copilot like dropped ones
+function useWorkspaceShortcuts(opts: WorkspaceShortcutOptions) {
+  const {
+    chatStatus,
+    stopChat,
+    focusCopilot,
+    clearSelection,
+    hasSelection,
+    libraryOpen,
+    closeLibrary,
+    toggleSourcesCollapsed,
+  } = opts;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) =>
+      handleWorkspaceKeyDown(e, {
+        chatStatus,
+        stopChat,
+        focusCopilot,
+        clearSelection,
+        hasSelection,
+        libraryOpen,
+        closeLibrary,
+        toggleSourcesCollapsed,
+      });
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    chatStatus,
+    clearSelection,
+    closeLibrary,
+    focusCopilot,
+    hasSelection,
+    libraryOpen,
+    stopChat,
+    toggleSourcesCollapsed,
+  ]);
+}
+
+/**
+ * The research workspace, arranged left to right:
+ * - Left: compact Sources & History sidebar (collapsible to icon rail)
+ * - Center: Chat window
+ * - Right: Studio panel displaying the interactive MapView (expandable & collapsible to icon rail)
+ */
+export default function UnifiedWorkspace({
+  sessionId,
+  sessionsList,
+  onOpenSession,
+  onNewConversation,
+  onSessionDeleted,
+}: Readonly<UnifiedWorkspaceProps>) {
+  const { isAuthenticated, user, logout } = useAuth();
+  const windows = useWorkspaceWindows();
+  const sidebar = useSidebarPrefs(windows.closeLibrary);
+  const intro = useIntroTiming();
+
+  // The map renders its caption and controls inside the right-hand Studio panel
+  const [dockSlot, setDockSlot] = useState<HTMLDivElement | null>(null);
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
+  const [inspectorSlot, setInspectorSlot] = useState<HTMLDivElement | null>(null);
+  const [draft, setDraft] = useState<ComposerDraft | null>(null);
+  // Landing on `/` opens the full-canvas Sessions Browser; navigating to `/sessions/:id` opens the 3-panel workspace
+  const [browserOpen, setBrowserOpen] = useState<boolean>(() => sessionId === null);
+  const prevSessionIdRef = useRef<string | null>(sessionId);
+  useEffect(() => {
+    if (sessionId && sessionId !== prevSessionIdRef.current) {
+      setBrowserOpen(false);
+    }
+    prevSessionIdRef.current = sessionId;
+  }, [sessionId]);
+
+  // ── Data ──
+  const knowledge = useKnowledgeGraph(isAuthenticated);
+  const relations = useRebuildRelations();
+  const sessionSourceIds = useSessionSourceIds(sessionId);
+  const sessionSources = useSessionSources(isAuthenticated ? sessionId : null);
+  const ensureSession = useSessionCreation(sessionId, onOpenSession);
+  const ingest = useSourceIngest(sessionId, ensureSession);
+  const addSource = useAddSource(ingest.ingest);
+  const { libraryAdd, addFromLibrary } = useLibraryAdd(sessionId, ensureSession);
+  const chat = useResearchChat({ sessionId, onSessionCreated: (s: Session) => onOpenSession(s) });
+
+  const activeTabTitle = resolveActiveTabTitle(sessionId, chat.session?.title, sessionsList.sessions);
+  const { tabs, closeTab, sessionDeleted } = useOpenSessionTabs({
+    isAuthenticated,
+    sessionId,
+    activeTabTitle,
+    onOpenSession,
+    onNewConversation,
+    onSessionDeleted,
+  });
+
+  const selection = useWorkspaceSelection(isAuthenticated, sessionId, sessionSourceIds, chat.messages, knowledge.graph);
+
+  // Finished ones linger in the copilot's status list, but the library already lists them
+  const dockPending = useMemo(() => ingest.pending.filter((p) => p.status !== 'ready'), [ingest.pending]);
+  const entityCountBySource = useMemo(() => buildEntityCountBySource(knowledge.graph), [knowledge.graph]);
+  // Concepts named in an answer, matched to the knowledge map by name so the answer can show them there
+  const conceptsByLabel = useMemo(() => buildConceptsByLabel(knowledge.graph), [knowledge.graph]);
+  const findConcept = useCallback((label: string) => conceptsByLabel.get(label.trim().toLowerCase()) ?? null, [conceptsByLabel]);
+
+  const askCopilot = useCallback(
+    (text: string) => {
+      setDraft({ text, nonce: Date.now() });
+      windows.focusCopilot();
+    },
+    [windows]
+  );
+
+  // Clicking an entity pill in the Mind Map triggers the sample discussion prompt directly in Chat
+  const triggerMindMapPrompt = useCallback(
+    (prompt: string) => {
+      if (chat.status === 'idle') {
+        void chat.send(prompt);
+      } else {
+        setDraft({ text: prompt, nonce: Date.now() });
+      }
+      windows.focusCopilot();
+    },
+    [chat, windows]
+  );
+
+  // A concept picked on the map: the chat drafts a question about it, ready to send, unless one is being typed
+  const draftAboutConcept = useCallback(
+    (name: string) => {
+      setDraft({ text: `Explain "${name}" using my sources`, nonce: Date.now(), keepTyped: true });
+      windows.focusCopilot();
+    },
+    [windows]
+  );
+
+  // Dropping sources on the map adds them to the session
+  const dropOnMap = (data: DataTransfer) => dropSourcesOnMap(data, addSource);
+
+  // Links pasted on the workspace land on the map
   const pasteOnMap = (links: string[]) => {
     links.forEach((link) => ingest.ingest('web', link));
-    openWindow('copilot');
   };
 
-  // Picking a session is the end of the list's job: it folds away and hands the screen back to the session
+  // Picking a session closes any open library overlay and opens the session workspace
   const openSession = (s: SessionRef) => {
-    closeWindow('sessions');
+    windows.closeLibrary();
+    setBrowserOpen(false);
+    if (s.id !== sessionId) selection.clearSelection();
     onOpenSession(s);
-    openWindow('copilot');
   };
 
   const newConversation = () => {
-    closeWindow('sessions');
+    windows.closeLibrary();
+    setBrowserOpen(false);
+    selection.clearSelection();
     onNewConversation();
-    focusCopilot();
+    windows.focusCopilot();
   };
 
-  // ── Keyboard ──
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === 'j') {
-        e.preventDefault();
-        // From the copilot's own input it folds the window away; from anywhere else it brings the input up
-        if (copilotShown && document.activeElement?.id === 'copilot-input') minimizeCopilot();
-        else focusCopilot();
-        return;
-      }
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      const target = e.target as HTMLElement | null;
-      const typing = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
-      if (chat.status !== 'idle') {
-        chat.stop();
-      } else if (!floating && sheet) {
-        setSheet(null);
-      } else if (!typing && (selectedEntity || selectedSourceId || comparedIds.size > 0)) {
-        setSelectedEntity(null);
-        selectSource(null);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [chat, comparedIds, copilotShown, floating, focusCopilot, minimizeCopilot, selectSource, selectedEntity, selectedSourceId, sheet]);
+  const openBrowser = useCallback(() => {
+    windows.closeLibrary();
+    setBrowserOpen(true);
+  }, [windows]);
 
-  const sessionTitle = sessionId ? formatSessionTitle(chat.session?.title) || 'Research session' : 'New research';
+  // Quick-start from the Sessions Browser's centered pill bar: URLs ingest directly; questions open & ask
+  const quickStartFromBrowser = (raw: string) => {
+    const text = raw.trim();
+    if (!text) return;
+    windows.closeLibrary();
+    setBrowserOpen(false);
+    if (/^https?:\/\/\S+$/i.test(text)) {
+      if (sessionId !== null) {
+        selection.clearSelection();
+        onNewConversation();
+      }
+      ingest.ingest('web', text, undefined, { forceNewSession: true });
+      return;
+    }
+    if (sessionId === null) {
+      void chat.send(text);
+    } else {
+      selection.clearSelection();
+      onNewConversation();
+      setDraft({ text, nonce: Date.now() });
+      windows.focusCopilot();
+    }
+  };
 
+  const dropOnBrowser = (data: DataTransfer) => {
+    setBrowserOpen(false);
+    if (sessionId !== null) {
+      selection.clearSelection();
+      onNewConversation();
+    }
+    return addSource.dropSources(data, { forceNewSession: true });
+  };
+
+  useWorkspaceShortcuts({
+    chatStatus: chat.status,
+    stopChat: chat.stop,
+    focusCopilot: windows.focusCopilot,
+    clearSelection: selection.clearSelection,
+    hasSelection: selection.hasSelection,
+    libraryOpen: windows.libraryOpen,
+    closeLibrary: windows.closeLibrary,
+    toggleSourcesCollapsed: sidebar.toggleSourcesCollapsed,
+  });
+
+  const sessionTitle = resolveSessionTitle(sessionId, chat.session?.title);
   // ── What the map is about: the sources being compared, else the selected one, else the open session's, else nothing ──
-  const mapScope = useMemo<MapScope | null>(() => {
-    if (comparedIds.size > 0) return { kind: 'compare', title: `Comparing ${comparedIds.size} sources`, sourceIds: comparedIds };
-    if (selectedSource) return { kind: 'source', title: getSourceTitle(selectedSource), sourceIds: new Set([selectedSource.id]) };
-    if (sessionId) return { kind: 'session', title: sessionTitle, sourceIds: sessionSourceIds };
-    return null;
-  }, [comparedIds, selectedSource, sessionId, sessionTitle, sessionSourceIds]);
-  // The relationship chip belongs to the scope it was picked in; a new scope starts back at '*'
-  const scopeKey = mapScope ? `${mapScope.kind}:${[...mapScope.sourceIds].sort().join(',')}` : '';
-  const [pickedRelation, setPickedRelation] = useState<{ scopeKey: string; filter: RelationFilter }>({ scopeKey: '', filter: ALL_RELATIONS });
-  const relationFilter = pickedRelation.scopeKey === scopeKey ? pickedRelation.filter : ALL_RELATIONS;
-  // A new conversation opens as just the prompt box, sized to fit, and grows into the full chat with the first message
-  const promptBox = !sessionId && chat.messages.length === 0 && chat.status === 'idle';
-
-  // ── The flow: this session's sources (and ones being added to it), what the last answer cited, and the map's size ──
-  const flowRows = useMemo<FlowRow[]>(() => {
-    const added = sessionSources.sources.map((s) => ({
-      id: s.id,
-      sourceId: s.id,
-      kind: getSourceKind(s),
-      title: getSourceTitle(s),
-      origin: sourceOrigin(s),
-      conceptCount: entityCountBySource.get(s.id) ?? 0,
-    }));
-    // A finished one stays until the session's list has it, so the row doesn't blink out in between.
-    // Newest first, like the list, so they sit above the pages still to load
-    const inFlight = ingest.pending
-      .filter((p) => p.status !== 'ready' || !added.some((s) => s.title === p.title))
-      .map((p) => ({ id: `pending:${p.tempId}`, kind: p.kind, title: p.title, origin: '', pending: p }));
-    return [...inFlight, ...added];
-  }, [entityCountBySource, ingest.pending, sessionSources.sources]);
-
-  const citedIds = useMemo(() => {
-    const last = [...chat.messages].reverse().find((m) => m.role === 'assistant');
-    if (!last || chat.status !== 'idle') return new Set<string>();
-    const refs = resolveReferencedSources(last.citations ?? [], splitReferences(last.content).body);
-    return new Set(refs.map((r) => r.sourceId).filter((id): id is string => Boolean(id && sessionSourceIds.has(id))));
-  }, [chat.messages, chat.status, sessionSourceIds]);
-
-  const litIds = useMemo(() => {
-    const set = new Set<string>();
-    if (hoveredSourceId) set.add(hoveredSourceId);
-    if (selectedSourceId) set.add(selectedSourceId);
-    comparedIds.forEach((id) => set.add(id));
-    focusSourceIds?.forEach((id) => set.add(id));
-    return set;
-  }, [comparedIds, focusSourceIds, hoveredSourceId, selectedSourceId]);
-
-  // The sources column lights what the map lights, and what the latest answer cited
-  const flowLitIds = useMemo(() => new Set([...litIds, ...citedIds]), [citedIds, litIds]);
-
-  const ingesting = useMemo(
-    () => ingest.pending.flatMap((p) => (p.status === 'ingesting' ? [p] : [])),
-    [ingest.pending]
+  const mapScope = useMemo<MapScope | null>(
+    () => buildMapScope(selection.comparedIds, selection.selectedSource, sessionId, sessionTitle, sessionSourceIds),
+    [selection.comparedIds, selection.selectedSource, sessionId, sessionTitle, sessionSourceIds]
   );
 
-  // Each source starting to be read, and each answer starting, moves the backdrop on to its next landscape
-  const ingestingKeys = useMemo(() => ingesting.map((p) => `${p.tempId}:${p.attempt ?? 0}`), [ingesting]);
-  const scene = useSceneRotation({ ingestingKeys, answering: chat.status !== 'idle' });
-
-  const mapProps = {
-    graph: knowledge.graph,
-    sourcesById,
-    isAuthenticated,
-    isLoading: knowledge.isLoading,
-    isError: knowledge.isError,
-    isFetching: knowledge.isFetching,
-    onRetry: () => knowledge.refetch(),
-    hoveredSourceId,
-    selectedSourceId,
-    selectedEntity,
-    onHoverSource: setHoveredSourceId,
-    onSelectSource: selectSource,
-    onSelectEntity: setSelectedEntity,
-    onAsk: askCopilot,
-    onPickConcept: draftAboutConcept,
-    onAddSource: () => addSource.openLink('web'),
-    scope: mapScope,
-    onOpenSources: () => openPanel('sources'),
-    onOpenSessions: () => openPanel('sessions'),
-    relationFilter,
-    onRelationFilterChange: (filter: RelationFilter) => setPickedRelation({ scopeKey, filter }),
-    onBackToSession: sessionId && (selectedSource || comparedIds.size > 0) ? () => selectSource(null) : undefined,
-    onRebuildRelations: () => relations.rebuild(),
-    isRebuildingRelations: relations.isRebuilding,
-    rebuildError: relations.error,
-    onDropSources: dropOnMap,
-    onPasteLinks: pasteOnMap,
-    dropPausedFor: addSource.disabled ? addSource.cooldownSec : 0,
+  // ── Search: each result opens where it lives ──
+  const openSearchResult = (row: SearchRow) => {
+    setBrowserOpen(false);
+    dispatchSearchResult(row, {
+      openSession,
+      selectSource: selection.selectSource,
+      mapScopeSourceIds: mapScope?.sourceIds ?? NOTHING_COMPARED,
+      sessionSourceIds,
+      draftAboutConcept,
+      setSelectedEntity: selection.setSelectedEntity,
+    });
   };
 
-  // How much of the board's bottom edge the open copilot covers: its width and gaps, less the board's own inset
-  const copilotOuterWidth = copilotExpanded ? COPILOT_EXPANDED_WIDTH : COPILOT_WIDTH;
-  const rightInset = floating && copilotShown ? Math.max(0, copilotOuterWidth + WINDOW_GAP * 2 - BOARD_RIGHT) : 0;
+  // The relationship chip belongs to the scope it was picked in; a new scope starts back at '*'
+  const scopeKey = buildScopeKey(mapScope);
+  const [pickedRelation, setPickedRelation] = useState<{ scopeKey: string; filter: RelationFilter }>({
+    scopeKey: '',
+    filter: ALL_RELATIONS,
+  });
+  const relationFilter = pickedRelation.scopeKey === scopeKey ? pickedRelation.filter : ALL_RELATIONS;
+  const promptBox = isPromptBoxMode(sessionId, chat.messages.length, chat.status);
 
-  // While a source is read, the board runs the first stages of the pipeline: read, then chunked and embedded. The
-  // request doesn't report its progress, so the phase is the one useSourceIngest times.
-  const mapping = ingesting.length > 0;
-  const ingestStage = ingesting.some((p) => p.phase === 'reading') ? 0 : 1;
-  let ingestCopy = ingestStage === 0 ? 'Reading your source…' : 'Indexing passages…';
-  if (ingesting.length > 1) ingestCopy = `Mapping ${ingesting.length} sources…`;
+  // ── The flow: this session's sources (and ones being added to it), what the last answer cited, and the map's size ──
+  const flowRows = useMemo<FlowRow[]>(
+    () => buildFlowRows(sessionSources.sources, ingest.pending, entityCountBySource, sessionId),
+    [entityCountBySource, ingest.pending, sessionId, sessionSources.sources]
+  );
+  // The number the latest answer cites each of this session's sources by, so the sources column can carry the same [n]
+  const citedIndex = useMemo(
+    () => buildCitedIndex(chat.messages, chat.status, sessionSourceIds),
+    [chat.messages, chat.status, sessionSourceIds]
+  );
+  const litIds = useMemo(
+    () => buildLitIds(selection.hoveredSourceId, selection.selectedSourceId, selection.comparedIds, selection.focusSourceIds),
+    [selection.comparedIds, selection.focusSourceIds, selection.hoveredSourceId, selection.selectedSourceId]
+  );
+  const ingesting = useMemo(() => getIngestingPending(ingest.pending), [ingest.pending]);
 
-  // Board notes centre on the part of the board the copilot leaves in view
-  const copilotInset = roomForAll ? rightInset : 0;
+  // Each source starting to be read, and each answer starting, moves the workspace backdrop on to its next landscape.
+  // On the All Sessions grid page, the backdrop dynamically advances whenever any session is updated (chat or source updates).
+  const ingestingKeys = useMemo(() => ingesting.map((p) => `${p.tempId}:${p.attempt ?? 0}`), [ingesting]);
+  const workspaceScene = useSceneRotation({ ingestingKeys, answering: chat.status !== 'idle' });
+  const browserScene = useSessionsBrowserScene(sessionsList.sessions);
+  const scene = useSceneTransition(browserOpen ? browserScene.index : workspaceScene.index);
 
-  // What the board says while it has nothing to draw
-  const boardEmpty = (
+  const ingestStatus = getIngestStatus(ingesting);
+  const canBackToSession = canReturnToSession(sessionId, selection.selectedSource, selection.comparedIds.size);
+  const totalSources = computeTotalSources(sessionId, sessionSourceIds.size, sessionSources.sources.length);
+
+  const centerChat = (
+    <CopilotChat
+      chat={chat}
+      sessionId={sessionId}
+      sessionTitle={sessionTitle}
+      sourceCount={totalSources}
+      promptBox={promptBox}
+      addSource={addSource}
+      ingest={{ items: [], onRetry: ingest.retry, onDismiss: ingest.dismiss }}
+      draft={draft}
+      entityFocus={selection.selectedEntity}
+      onClearConcept={() => selection.setSelectedEntity(null)}
+      selectedSource={selection.selectedSource}
+      onClearSource={() => selection.selectSource(null)}
+      sourcesById={selection.sourcesById}
+      onHoverSource={selection.setHoveredSourceId}
+      onSelectSource={selection.selectSource}
+      findConcept={findConcept}
+      onFocusConcept={selection.setSelectedEntity}
+    />
+  );
+
+  return (
+    <div className="font-ui relative h-full w-full overflow-hidden text-[var(--ws-ink)]">
+      <WorkspaceBackdrop index={scene.index} previous={scene.previous} />
+
+      {/* ── Main canvas: full-screen Sessions Browser or Three-panel workspace (Sources → Chat → Studio) ── */}
+      <main className="ui-in-fade absolute inset-0">
+        {browserOpen ? (
+          <SessionsBrowser
+            list={sessionsList}
+            activeSessionId={sessionId}
+            openTabs={tabs}
+            answering={chat.status !== 'idle'}
+            onOpen={openSession}
+            onNew={newConversation}
+            onQuickStart={quickStartFromBrowser}
+            onDropSources={dropOnBrowser}
+            addSource={addSource}
+            onDeleted={sessionDeleted}
+          />
+        ) : (
+          <SessionFlow
+            rows={flowRows}
+            totalSources={totalSources}
+            moreSources={sessionSources}
+            litIds={litIds}
+            citedIndex={citedIndex}
+            chat={centerChat}
+            map={
+              <GraphCanvas
+                graph={knowledge.graph}
+                sourcesById={selection.sourcesById}
+                isAuthenticated={isAuthenticated}
+                isLoading={knowledge.isLoading}
+                isError={knowledge.isError}
+                isFetching={knowledge.isFetching}
+                onRetry={() => knowledge.refetch()}
+                hoveredSourceId={selection.hoveredSourceId}
+                selectedSourceId={selection.selectedSourceId}
+                selectedEntity={selection.selectedEntity}
+                onHoverSource={selection.setHoveredSourceId}
+                onSelectSource={selection.selectSource}
+                onSelectEntity={selection.setSelectedEntity}
+                onAsk={askCopilot}
+                onTriggerMindMapPrompt={triggerMindMapPrompt}
+                onOpenMindMap={sidebar.expandStudio}
+                onPickConcept={draftAboutConcept}
+                onAddSource={() => addSource.openLink('web')}
+                scope={mapScope}
+                onOpenSources={windows.openLibrary}
+                onOpenSessions={openBrowser}
+                relationFilter={relationFilter}
+                onRelationFilterChange={(filter: RelationFilter) => setPickedRelation({ scopeKey, filter })}
+                onBackToSession={canBackToSession ? () => selection.selectSource(null) : undefined}
+                onRebuildRelations={() => relations.rebuild()}
+                isRebuildingRelations={relations.isRebuilding}
+                rebuildError={relations.error}
+                onDropSources={dropOnMap}
+                onPasteLinks={pasteOnMap}
+                dropPausedFor={getDropCooldown(addSource)}
+                variant="board"
+                boardEmpty={
+                  <BoardEmptyState
+                    mapping={ingestStatus.mapping}
+                    ingestStage={ingestStatus.stage}
+                    ingestCopy={ingestStatus.copy}
+                    hasSources={flowRows.length > 0}
+                    copilotInset={0}
+                    isRebuilding={relations.isRebuilding}
+                    onRebuild={() => relations.rebuild()}
+                  />
+                }
+                boardActivity={
+                  <BoardActivityPill
+                    mapping={ingestStatus.mapping}
+                    ingestStage={ingestStatus.stage}
+                    ingestCopy={ingestStatus.copy}
+                    copilotInset={0}
+                  />
+                }
+                dockContainer={dockSlot}
+                headerContainer={headerSlot}
+                inspectorContainer={inspectorSlot}
+                insetRight={0}
+              />
+            }
+            headerSlot={setHeaderSlot}
+            dockSlot={setDockSlot}
+            inspectorSlot={setInspectorSlot}
+            studioMode={sidebar.studioMode}
+            onToggleStudioCollapse={sidebar.toggleStudioCollapsed}
+            onToggleStudioExpand={sidebar.toggleStudioExpanded}
+            sourcesCollapsed={sidebar.sourcesCollapsed}
+            onToggleSourcesCollapse={sidebar.toggleSourcesCollapsed}
+            onExpandToSources={sidebar.expandToSources}
+            selectedSourceId={selection.selectedSourceId}
+            comparedIds={selection.comparedIds}
+            onHoverSource={selection.setHoveredSourceId}
+            onSelectSource={selection.selectSource}
+            onToggleCompare={selection.toggleCompare}
+            addSource={addSource}
+            onOpenLibrary={isAuthenticated ? windows.openLibrary : undefined}
+            onRetryPending={ingest.retry}
+            onDismissPending={ingest.dismiss}
+            sessionId={sessionId}
+            onSourceRemoved={selection.onSourceRemoved}
+          />
+        )}
+      </main>
+
+      <WorkspaceHeader
+        isAuthenticated={isAuthenticated}
+        floating={windows.floating}
+        tabs={tabs}
+        sessionId={sessionId}
+        browserOpen={browserOpen}
+        answering={chat.status !== 'idle'}
+        user={user}
+        onOpenBrowser={openBrowser}
+        onNewConversation={newConversation}
+        onPickSearch={openSearchResult}
+        onSelectTab={openSession}
+        onCloseTab={closeTab}
+        onLogout={logout}
+      />
+
+      <WorkspaceOverlays
+        floating={windows.floating}
+        roomForAll={windows.roomForAll}
+        libraryOpen={windows.libraryOpen}
+        isAuthenticated={isAuthenticated}
+        dockPending={dockPending}
+        sessionSourceIds={sessionSourceIds}
+        entityCountBySource={entityCountBySource}
+        hoveredSourceId={selection.hoveredSourceId}
+        selectedSourceId={selection.selectedSourceId}
+        selectedEntity={selection.selectedEntity}
+        focusSourceIds={selection.focusSourceIds}
+        addSource={addSource}
+        libraryAdd={libraryAdd}
+        libraryIntro={intro(100)}
+        onHoverSource={selection.setHoveredSourceId}
+        onSelectSource={selection.selectSource}
+        onClearEntity={() => selection.setSelectedEntity(null)}
+        onAskAboutSource={(s) => {
+          selection.selectSource(s.id);
+          askCopilot(`Summarize the key findings in "${getSourceTitle(s)}".`);
+        }}
+        onRetryPending={ingest.retry}
+        onDismissPending={ingest.dismiss}
+        onCloseLibrary={windows.closeLibrary}
+        onAddFromLibrary={addFromLibrary}
+      />
+
+      {addSource.element}
+    </div>
+  );
+}
+
+function BoardEmptyState({
+  mapping,
+  ingestStage,
+  ingestCopy,
+  hasSources,
+  copilotInset,
+  isRebuilding,
+  onRebuild,
+}: Readonly<{
+  mapping: boolean;
+  ingestStage: number;
+  ingestCopy: string;
+  hasSources: boolean;
+  copilotInset: number;
+  isRebuilding: boolean;
+  onRebuild: () => void;
+}>) {
+  return (
     <div className="flex w-full min-w-0 flex-col items-center" style={{ paddingRight: copilotInset }}>
       {mapping ? (
         <PipelineStrip stages={INGEST_STAGES} active={ingestStage} titles size="md" className="w-full max-w-[360px]" />
       ) : (
-        <MapSketch className="w-[78%] max-w-[300px]" />
+        <MapSketch className="w-[78%] max-w-[260px]" />
       )}
-      <p className={cn('max-w-[26ch] text-[13px] leading-relaxed text-[var(--ws-ink-soft)]', mapping ? 'mt-5' : 'mt-3')}>
-        {mapping
-          ? ingestCopy
-          : flowRows.length > 0
-            ? "These sources aren't mapped yet."
-            : 'Paste a link or add a source to map its concepts.'}
+      <p className={cn('max-w-[26ch] text-center text-[13px] leading-relaxed text-[var(--ws-ink-soft)]', mapping ? 'mt-5' : 'mt-3')}>
+        {boardEmptyMessage(mapping, ingestCopy, hasSources)}
       </p>
-      {!mapping && flowRows.length > 0 && (
+      {!mapping && hasSources && (
         <button
           type="button"
-          onClick={() => relations.rebuild()}
-          disabled={relations.isRebuilding}
+          onClick={onRebuild}
+          disabled={isRebuilding}
           className="ui-press mt-3 h-8 rounded-full border border-[var(--ws-line)] glass px-3 text-[12.5px] font-medium hover:border-[var(--ws-line-strong)] disabled:cursor-wait cursor-pointer"
         >
-          {relations.isRebuilding ? 'Rebuilding…' : 'Rebuild map'}
+          {isRebuilding ? 'Rebuilding…' : 'Rebuild map'}
         </button>
       )}
     </div>
   );
+}
 
+function BoardActivityPill({
+  mapping,
+  ingestStage,
+  ingestCopy,
+  copilotInset,
+}: Readonly<{
+  mapping: boolean;
+  ingestStage: number;
+  ingestCopy: string;
+  copilotInset: number;
+}>) {
   // Over a map that's already drawn, the same stages ride in a pill along the board's top
-  const boardActivity = mapping && (
+  if (!mapping) return null;
+  return (
     <div
       className="ui-in-up flex min-w-0 items-center gap-3 rounded-full border border-[var(--ws-line)] glass py-1.5 pl-2 pr-4"
       style={{ marginRight: copilotInset }}
@@ -605,251 +1201,208 @@ export default function UnifiedWorkspace({
       <span className="min-w-0 truncate text-[12.5px] text-[var(--ws-ink-soft)]">{ingestCopy}</span>
     </div>
   );
+}
 
+function WorkspaceHeader({
+  isAuthenticated,
+  floating,
+  tabs,
+  sessionId,
+  browserOpen,
+  answering,
+  user,
+  onOpenBrowser,
+  onNewConversation,
+  onPickSearch,
+  onSelectTab,
+  onCloseTab,
+  onLogout,
+}: Readonly<{
+  isAuthenticated: boolean;
+  floating: boolean;
+  tabs: SessionTab[];
+  sessionId: string | null;
+  browserOpen: boolean;
+  answering: boolean;
+  user?: { name?: string; email?: string } | null;
+  onOpenBrowser: () => void;
+  onNewConversation: () => void;
+  onPickSearch: (row: SearchRow) => void;
+  onSelectTab: (tab: SessionTab) => void;
+  onCloseTab: (id: string) => void;
+  onLogout: () => void;
+}>) {
+  const showTabs = floating && isAuthenticated;
   return (
-    <div className="font-ui relative h-full w-full overflow-hidden text-[var(--ws-ink)]">
-      <WorkspaceBackdrop index={scene.index} previous={scene.previous} />
-
-      {/* ── The session as one flow: sources → knowledge map → chat ── */}
-      <main className="ui-in-fade absolute inset-0">
-        <SessionFlow
-          rows={flowRows}
-          totalSources={sessionId ? Math.max(sessionSourceIds.size, sessionSources.sources.length) : 0}
-          moreSources={sessionSources}
-          litIds={flowLitIds}
-          map={
-            <GraphCanvas
-              {...mapProps}
-              variant="board"
-              boardEmpty={boardEmpty}
-              boardActivity={boardActivity}
-              dockContainer={dockSlot}
-              headerContainer={headerSlot}
-              inspectorContainer={inspectorSlot}
-              insetRight={copilotInset}
-            />
-          }
-          headerSlot={setHeaderSlot}
-          dockSlot={setDockSlot}
-          rightInset={rightInset}
-          selectedSourceId={selectedSourceId}
-          comparedIds={comparedIds}
-          onHoverSource={setHoveredSourceId}
-          onSelectSource={selectSource}
-          onToggleCompare={toggleCompare}
-          addSource={addSource}
-          onRetryPending={ingest.retry}
-          onDismissPending={ingest.dismiss}
-          sessionId={sessionId}
-          onSourceRemoved={onSourceRemoved}
-        />
-      </main>
-
-      {/* ── Top bar: two pills, brand and where you are on the left, actions and you on the right ── */}
-      <header className={FLOATING_HEADER_SPLIT}>
-        <div className={cn(FLOATING_BAR, 'ui-in-up')}>
-          <button
-            type="button"
-            onClick={newConversation}
-            aria-label="Dusk, start new research"
-            title="New research (Ctrl/⌘ N)"
-            className="flex h-9 shrink-0 items-center gap-2 rounded-full px-1 cursor-pointer sm:px-2"
-          >
-            <Wordmark />
-          </button>
-          <BarDivider />
-          <WindowLauncher
-            label="Library"
-            title={leftShown ? 'Minimize history and sources' : 'Open history and sources'}
-            icon={<Library size={16} aria-hidden />}
-            open={leftShown}
-            controls={windowDomId('sessions')}
-            onClick={toggleLeftWindow}
-          />
-        </div>
-        {/* Phones have no room for a strip; there the history sheet and the palette switch sessions */}
-        {floating && isAuthenticated && (
-          <SessionTabs
-            tabs={tabs}
-            activeId={sessionId}
-            busy={chat.status !== 'idle'}
-            onSelect={onOpenSession}
-            onClose={closeTab}
-            onNew={newConversation}
-          />
-        )}
-        <div className={cn(FLOATING_BAR, 'ui-in-up')}>
-          {/* The one filled control in the bar, where the visitor header has "Start researching" */}
-          {/* New research is the + beside the tabs. Phones have no tab strip, so there it stays in this bar */}
-          {!(floating && isAuthenticated) && (
-            <IconButton label="New research (Ctrl/⌘ N)" onClick={newConversation}>
-              <Plus size={16} aria-hidden />
-            </IconButton>
-          )}
-          {/* Only needed while the chat is out of sight; the open window has its own controls */}
-          {!copilotShown && (
-            <WindowLauncher
-              label="Ask"
-              title="Ask the Research Copilot (Ctrl/⌘ J)"
-              icon={<MessageSquare size={16} aria-hidden />}
-              open={false}
-              busy={chat.status !== 'idle'}
-              controls={windowDomId('copilot')}
-              onClick={toggleCopilot}
-            />
-          )}
-          <IconButton label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'} onClick={toggleTheme}>
-            {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
-          </IconButton>
-          {isAuthenticated && (
-            <LogoutConfirmPopover user={user} onLogout={logout} side="bottom" align="end" sideOffset={10}>
-              <button
-                type="button"
-                aria-label="Account"
-                className="ui-press grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--ws-card-hover)] text-[13px] font-medium text-[var(--ws-ink)] ring-1 ring-[var(--ws-line)] hover:ring-[var(--ws-line-strong)] cursor-pointer"
-              >
-                {user?.name?.charAt(0).toUpperCase() || 'U'}
-              </button>
-            </LogoutConfirmPopover>
-          )}
-        </div>
-      </header>
-
-      {/* On narrow screens a window is a sheet over a scrim; tapping the scrim folds it away */}
-      {!floating && sheet && (
-        <div aria-hidden onClick={() => setSheet(null)} className="absolute inset-0 z-20 bg-[var(--ws-scrim)] animate-[uiFadeIn_240ms_var(--ease-out-quart)]" />
-      )}
-
-      {/*
-        ── The session history or the sources library, floating at the top left. Both stay mounted, so a filter survives
-        switching between them; the key starts them afresh once the window folds, so it always reopens with empty search bars ──
-      */}
-      <FloatingWindow
-        key={leftShown ? 'open' : 'folded'}
-        id={windowDomId('sessions')}
-        shown={leftShown}
-        origin="origin-top-left"
-        asSheet={!floating}
-        className={cn('absolute left-3 top-[72px] z-20', !floating && 'bottom-3 right-3')}
-        style={floating ? { width: LEFT_PANEL_WIDTH, height: 'min(680px, calc(100% - 60px))', ...intro(100) } : undefined}
-      >
-        <div className={cn('h-full', leftTab !== 'sessions' && 'hidden')}>
-          <SessionsRail
-            list={sessionsList}
-            activeId={sessionId}
-            onOpen={openSession}
-            onNew={newConversation}
-            onDeleted={sessionDeleted}
-            onMinimize={() => closeWindow('sessions')}
-            title={leftSwitch('sessions')}
-          />
-        </div>
-        <div className={cn('h-full', leftTab !== 'sources' && 'hidden')}>
-          <SourcesDock
-            isAuthenticated={isAuthenticated}
-            onSignIn={openAuthDialog}
-            pending={dockPending}
-            sessionSourceIds={sessionSourceIds}
-            entityCountBySource={entityCountBySource}
-            hoveredSourceId={hoveredSourceId}
-            selectedSourceId={selectedSourceId}
-            onHoverSource={setHoveredSourceId}
-            onSelectSource={selectSource}
-            focusEntity={selectedEntity}
-            focusSourceIds={focusSourceIds}
-            onClearEntity={() => setSelectedEntity(null)}
-            onAskAboutSource={(s) => {
-              selectSource(s.id);
-              askCopilot(`Summarize the key findings in "${getSourceTitle(s)}".`);
-            }}
-            addSource={addSource}
-            onRetryPending={ingest.retry}
-            onDismissPending={ingest.dismiss}
-            onMinimize={() => closeWindow('sessions')}
-            title={leftSwitch('sources')}
-          />
-        </div>
-      </FloatingWindow>
-
-      {/*
-        ── The Research Copilot, floating over the map's bottom right. It stays mounted while minimized, so a half-typed
-        question and the scroll position survive folding it away ──
-      */}
-      <FloatingWindow
-        id={windowDomId('copilot')}
-        label="Research Copilot"
-        shown={copilotShown}
-        origin="origin-bottom-right"
-        asSheet={!floating}
+    // ── Top bar: pill bars, brand and search on the left, sessions browser + tabs in the middle, actions on the right ──
+    <header className={FLOATING_HEADER_SPLIT}>
+      <div
         className={cn(
-          'absolute z-20',
-          floating ? 'bottom-3 right-3' : 'inset-x-3 bottom-3 top-[72px]',
-          floating && 'ws-motion transition-[width,height] duration-300 ws-ease'
+          FLOATING_BAR,
+          'ui-in-up',
+          isAuthenticated && 'min-w-0 flex-1 sm:w-[340px] sm:flex-none sm:shrink-0 md:w-[332px] lg:w-[380px] xl:w-[420px]'
         )}
-        style={floating ? copilotWindowStyle(copilotExpanded, promptBox, intro(160)) : undefined}
       >
-        <CopilotChat
-          chat={chat}
-          sessionId={sessionId}
-          promptBox={promptBox && !copilotExpanded}
-          addSource={addSource}
-          ingest={{ items: [], onRetry: ingest.retry, onDismiss: ingest.dismiss }}
-          onToggleExpand={floating ? () => setCopilotMode((m) => (m === 'expanded' ? 'normal' : 'expanded')) : undefined}
-          expanded={copilotExpanded}
-          onClose={() => closeWindow('copilot')}
-          draft={draft}
-          entityFocus={selectedEntity}
-          conceptSlot={setInspectorSlot}
-          selectedSource={selectedSource}
-          onClearSource={() => selectSource(null)}
-          sourcesById={sourcesById}
-          onHoverSource={setHoveredSourceId}
-          onSelectSource={selectSource}
-          findConcept={findConcept}
-          onFocusConcept={setSelectedEntity}
-        />
-      </FloatingWindow>
-
-      {copilotPill && (
-        <CopilotPill
-          title={sessionTitle}
-          answering={chat.status !== 'idle'}
-          onRestore={focusCopilot}
-          onExpand={
-            floating
-              ? () => {
-                  setCopilotMode('expanded');
-                  requestAnimationFrame(() => document.getElementById('copilot-input')?.focus());
-                }
-              : undefined
-          }
-          onClose={() => closeWindow('copilot')}
+        <button
+          type="button"
+          onClick={isAuthenticated ? onOpenBrowser : onNewConversation}
+          aria-label={isAuthenticated ? 'Dusk, open sessions browser' : 'Dusk, start new research'}
+          title={isAuthenticated ? 'Sessions browser' : 'New research (Ctrl/⌘ N)'}
+          className="flex h-9 shrink-0 items-center gap-2 rounded-full px-1 cursor-pointer sm:px-2"
+        >
+          <Wordmark />
+        </button>
+        {isAuthenticated && (
+          <>
+            <BarDivider />
+            <UniversalSearch enabled={isAuthenticated} onPick={onPickSearch} />
+          </>
+        )}
+      </div>
+      {/* Phones have no room for a strip; there the sessions browser button and search switch sessions */}
+      {showTabs && (
+        <SessionTabs
+          tabs={tabs}
+          activeId={sessionId}
+          browserOpen={browserOpen}
+          busy={answering}
+          onSelect={onSelectTab}
+          onClose={onCloseTab}
+          onNew={onNewConversation}
+          onOpenBrowser={onOpenBrowser}
         />
       )}
-
-      {addSource.element}
-    </div>
+      <div className={cn(FLOATING_BAR, 'ui-in-up')}>
+        {/* On narrow screens without a tab strip, keep both Sessions Browser and New research pills here */}
+        {!showTabs && isAuthenticated && (
+          <IconButton
+            label="Sessions browser"
+            onClick={onOpenBrowser}
+            className={cn(browserOpen && 'bg-[var(--ws-accent-wash)] text-[var(--ws-accent-ink)] ring-1 ring-inset ring-[var(--ws-accent)]/40')}
+          >
+            <LayoutGrid size={15} aria-hidden />
+          </IconButton>
+        )}
+        {!showTabs && (
+          <IconButton label="New research (Ctrl/⌘ N)" onClick={onNewConversation}>
+            <Plus size={16} aria-hidden />
+          </IconButton>
+        )}
+        {isAuthenticated && (
+          <LogoutConfirmPopover user={user} onLogout={onLogout} side="bottom" align="end" sideOffset={10}>
+            <button
+              type="button"
+              aria-label="Account"
+              className="ui-press grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--ws-card-hover)] text-[13px] font-medium text-[var(--ws-ink)] ring-1 ring-[var(--ws-line)] hover:ring-[var(--ws-line-strong)] cursor-pointer"
+            >
+              {user?.name?.charAt(0).toUpperCase() || 'U'}
+            </button>
+          </LogoutConfirmPopover>
+        )}
+      </div>
+    </header>
   );
 }
 
-/**
- * The copilot window's size. Usual: 560px wide, up to 680px tall. Expanded: 720px wide and from under the top bar to
- * the bottom. A new conversation's prompt box hugs its content until the first message.
- * Both sizes are lengths, so the switch between them can ease.
- */
-function copilotWindowStyle(expanded: boolean, promptBox: boolean, intro?: CSSProperties): CSSProperties {
-  const room = `calc(100% - ${WINDOW_TOP + WINDOW_GAP}px)`;
-  let height: string | undefined = `min(680px, ${room})`;
-  if (expanded) height = room;
-  else if (promptBox) height = undefined;
-  return {
-    width: expanded ? `min(${COPILOT_EXPANDED_WIDTH}px, calc(100% - ${WINDOW_GAP * 2}px))` : COPILOT_WIDTH,
-    maxWidth: `calc(100% - ${WINDOW_GAP * 2}px)`,
-    height,
-    maxHeight: room,
-    ...intro,
-  };
+function WorkspaceOverlays({
+  floating,
+  roomForAll,
+  libraryOpen,
+  isAuthenticated,
+  dockPending,
+  sessionSourceIds,
+  entityCountBySource,
+  hoveredSourceId,
+  selectedSourceId,
+  selectedEntity,
+  focusSourceIds,
+  addSource,
+  libraryAdd,
+  libraryIntro,
+  onHoverSource,
+  onSelectSource,
+  onClearEntity,
+  onAskAboutSource,
+  onRetryPending,
+  onDismissPending,
+  onCloseLibrary,
+  onAddFromLibrary,
+}: Readonly<{
+  floating: boolean;
+  roomForAll: boolean;
+  libraryOpen: boolean;
+  isAuthenticated: boolean;
+  dockPending: PendingSource[];
+  sessionSourceIds: Set<string>;
+  entityCountBySource: Map<string, number>;
+  hoveredSourceId: string | null;
+  selectedSourceId: string | null;
+  selectedEntity: EntityFocus | null;
+  focusSourceIds: Set<string> | null;
+  addSource: AddSourceApi;
+  libraryAdd: LibraryAddState;
+  libraryIntro?: CSSProperties;
+  onHoverSource: (id: string | null) => void;
+  onSelectSource: (id: string | null) => void;
+  onClearEntity: () => void;
+  onAskAboutSource: (source: Source) => void;
+  onRetryPending: (tempId: string) => void;
+  onDismissPending: (tempId: string) => void;
+  onCloseLibrary: () => void;
+  onAddFromLibrary: (source: Source) => Promise<void>;
+}>) {
+  return (
+    <>
+      {/* On narrow screens the library opens as a sheet over a scrim; tapping the scrim folds it away */}
+      {!floating && libraryOpen && (
+        <div
+          aria-hidden
+          onClick={onCloseLibrary}
+          className="absolute inset-0 z-20 bg-[var(--ws-scrim)] animate-[uiFadeIn_240ms_var(--ease-out-quart)]"
+        />
+      )}
+
+      {/*
+        ── Your sources library, opening over the sidebar when adding existing sources. The key starts it afresh once
+        the window folds, so it always reopens with an empty search bar ──
+      */}
+      <FloatingWindow
+        key={libraryOpen ? 'open' : 'folded'}
+        id={windowDomId('sessions')}
+        shown={libraryOpen}
+        origin="origin-top-left"
+        asSheet={!floating}
+        className="absolute z-20"
+        style={getLibraryWindowStyle(floating, roomForAll, libraryIntro)}
+      >
+        <SourcesDock
+          isAuthenticated={isAuthenticated}
+          onSignIn={openAuthDialog}
+          pending={dockPending}
+          sessionSourceIds={sessionSourceIds}
+          entityCountBySource={entityCountBySource}
+          hoveredSourceId={hoveredSourceId}
+          selectedSourceId={selectedSourceId}
+          onHoverSource={onHoverSource}
+          onSelectSource={onSelectSource}
+          focusEntity={selectedEntity}
+          focusSourceIds={focusSourceIds}
+          onClearEntity={onClearEntity}
+          onAskAboutSource={onAskAboutSource}
+          addSource={addSource}
+          onRetryPending={onRetryPending}
+          onDismissPending={onDismissPending}
+          onMinimize={onCloseLibrary}
+          onAddToSession={onAddFromLibrary}
+          libraryAdd={libraryAdd}
+        />
+      </FloatingWindow>
+    </>
+  );
 }
+
+/** A window opened as a sheet on a phone: the whole screen below the top bar, within the usual margins. */
+const SHEET_INSET: CSSProperties = { left: EDGE, right: EDGE, top: CONTENT_TOP, bottom: EDGE };
 
 /**
  * The copilot, minimized: a pill in the bottom-right corner naming the session and whether an answer is on its way.
@@ -861,15 +1414,15 @@ export function CopilotPill({
   onRestore,
   onExpand,
   onClose,
-}: {
+}: Readonly<{
   title: string;
   answering: boolean;
   onRestore: () => void;
   onExpand?: () => void;
   onClose: () => void;
-}) {
+}>) {
   return (
-    <div className="ui-in-window origin-bottom-right pointer-events-auto absolute bottom-3 right-3 z-20 flex h-11 max-w-[calc(100%-24px)] items-center gap-0.5 rounded-full border border-[var(--ws-line)] glass px-1">
+    <div className="ui-in-window origin-bottom-right pointer-events-auto absolute bottom-4 right-4 z-20 flex h-11 max-w-[calc(100%-32px)] items-center gap-0.5 rounded-full border border-[var(--ws-line)] glass px-1">
       <button
         id="copilot-pill"
         type="button"
@@ -901,7 +1454,7 @@ export function CopilotPill({
 }
 
 /**
- * A window floating over the map. Kept mounted while folded away unless its key says otherwise; showing it again
+ * A window floating over the workspace. Kept mounted while folded away unless its key says otherwise; showing it again
  * replays its opening motion, out of `origin` (the corner its launcher is in).
  */
 function FloatingWindow({
@@ -913,7 +1466,7 @@ function FloatingWindow({
   className,
   style,
   children,
-}: {
+}: Readonly<{
   id: string;
   label?: string;
   shown: boolean;
@@ -923,102 +1476,23 @@ function FloatingWindow({
   className?: string;
   style?: CSSProperties;
   children: ReactNode;
-}) {
-  return (
-    <div
-      id={id}
-      role={label ? 'region' : undefined}
-      aria-label={label}
-      className={cn('pointer-events-auto relative min-h-0', !shown && 'hidden', className)}
-      style={style}
-    >
-      <div className={cn('h-full overflow-hidden rounded-4xl border border-[var(--ws-line)] glass', asSheet ? 'ui-in-sheet' : ['ui-in-window', origin])}>
-        {children}
-      </div>
+}>) {
+  const containerClass = cn('pointer-events-auto relative min-h-0', !shown && 'hidden', className);
+  const content = (
+    <div className={cn('h-full overflow-hidden rounded-3xl border border-[var(--ws-line)] glass', asSheet ? 'ui-in-sheet' : ['ui-in-window', origin])}>
+      {children}
     </div>
   );
-}
-
-const LEFT_TAB_LABEL: Record<LeftPanelTab, string> = { sessions: 'History', sources: 'Sources' };
-
-/** Each panel renders its own copy of the switch, so the ids carry the panel too. */
-function leftSwitchDomId(panel: LeftPanelTab, tab: LeftPanelTab) {
-  return `left-switch-${panel}-${tab}`;
-}
-
-/** The heading of the left window: a segmented switch between the session history and the sources library. */
-function LeftPanelSwitch({ panel, active, onSwitch }: { panel: LeftPanelTab; active: LeftPanelTab; onSwitch: (tab: LeftPanelTab) => void }) {
+  if (label) {
+    return (
+      <section id={id} aria-label={label} className={containerClass} style={style}>
+        {content}
+      </section>
+    );
+  }
   return (
-    <div role="group" aria-label="Show" className="flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--ws-card-hover)] p-0.5">
-      {LEFT_PANEL_TABS.map((tab) => {
-        const on = tab === active;
-        return (
-          <button
-            key={tab}
-            id={leftSwitchDomId(panel, tab)}
-            type="button"
-            aria-pressed={on}
-            onClick={() => !on && onSwitch(tab)}
-            className={cn(
-              'ui-press h-7 rounded-full px-3 text-[13px] font-semibold tracking-tight cursor-pointer',
-              on
-                ? 'bg-[var(--ws-canvas)] text-[var(--ws-ink)] shadow-sm ring-1 ring-[var(--ws-line)]'
-                : 'text-[var(--ws-ink-soft)] hover:text-[var(--ws-ink)]'
-            )}
-          >
-            {LEFT_TAB_LABEL[tab]}
-          </button>
-        );
-      })}
+    <div id={id} className={containerClass} style={style}>
+      {content}
     </div>
-  );
-}
-
-function WindowLauncher({
-  label,
-  title,
-  icon,
-  count,
-  open,
-  busy = false,
-  controls,
-  onClick,
-}: {
-  label: string;
-  /** Tooltip; by default it says whether the click opens or minimizes the window. */
-  title?: string;
-  icon: ReactNode;
-  count?: number;
-  open: boolean;
-  /** Something is happening in the window while it's out of sight: a small accent dot on the launcher. */
-  busy?: boolean;
-  controls: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      aria-expanded={open}
-      aria-controls={controls}
-      title={title ?? (open ? `Minimize ${label.toLowerCase()}` : `Open ${label.toLowerCase()}`)}
-      className={cn(
-        'ui-press relative flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] font-medium cursor-pointer',
-        open
-          ? 'bg-[var(--ws-card-hover)] text-[var(--ws-ink)] ring-1 ring-[var(--ws-line)]'
-          : 'text-[var(--ws-ink-soft)] hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)]'
-      )}
-    >
-      {icon}
-      <span className="hidden sm:inline">{label}</span>
-      {count !== undefined && <span className="hidden text-[12px] tabular-nums opacity-70 sm:inline">{count}</span>}
-      {busy && (
-        <>
-          <span aria-hidden className="absolute right-1 top-1 h-2 w-2 animate-pulse rounded-full bg-[var(--ws-accent)]" />
-          <span className="sr-only">, answering</span>
-        </>
-      )}
-    </button>
   );
 }

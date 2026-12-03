@@ -73,7 +73,7 @@ function pollWhileIngesting(q: { state: { data?: { pages: Source[][] } } }) {
  */
 export function useSourcesLibrary(enabled: boolean, filter: LibraryFilter = {}): PagedSources {
   const q = filter.query?.trim() || undefined;
-  const ids = filter.ids ? [...filter.ids].sort() : undefined;
+  const ids = filter.ids ? [...filter.ids].sort((a, b) => a.localeCompare(b)) : undefined;
   const isEnabled = enabled && (ids === undefined || ids.length > 0);
   const query = useInfiniteQuery({
     queryKey: ['sources', 'list', { q, kind: filter.kind, ids }] as const,
@@ -174,7 +174,7 @@ export function useSourceLookup(enabled: boolean, needed: Iterable<string>) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `version` is how the cache says it changed
   const known = useMemo(() => sourcesInCache(queryClient), [queryClient, version]);
 
-  const neededKey = [...new Set(needed)].sort().join(',');
+  const neededKey = [...new Set(needed)].sort((a, b) => a.localeCompare(b)).join(',');
   const missing = useMemo(
     () => (neededKey ? neededKey.split(',').filter((id) => !known.has(id)).slice(0, MAX_IDS_PER_REQUEST) : []),
     [known, neededKey]
@@ -232,18 +232,18 @@ export function isPersonalRelationship(relationship: string) {
   return MEMORY_RELATIONSHIPS.has(relationship) || relationship === 'EXTRACTED_FROM';
 }
 
-/**
- * The universal graph already contains one `Document` node per source (its id is the source id) with
- * MENTIONS edges to every extracted entity. That is all the cross-highlighting needs, so the
- * source → entity and entity → source indexes are derived here instead of fetched separately.
- */
-export function deriveWorkspaceGraph(raw: KnowledgeGraphData | undefined): WorkspaceGraph {
-  const entitiesBySource = new Map<string, Set<string>>();
-  const neighbors = new Map<string, Set<string>>();
-  if (!raw) return { nodes: [], links: [], entitiesBySource, neighbors };
+function addToSetMap(map: Map<string, Set<string>>, key: string, value: string) {
+  let set = map.get(key);
+  if (!set) {
+    set = new Set();
+    map.set(key, set);
+  }
+  set.add(value);
+}
 
+function buildNodeMap(rawNodes: KnowledgeGraphData['nodes']): Map<string, WorkspaceNode> {
   const nodeMap = new Map<string, WorkspaceNode>();
-  for (const n of raw.nodes) {
+  for (const n of rawNodes) {
     if (!n?.id) continue;
     const type = (n.type || '').toLowerCase();
     const isSource = type === 'document';
@@ -258,11 +258,44 @@ export function deriveWorkspaceGraph(raw: KnowledgeGraphData | undefined): Works
       degree: 0,
     });
   }
+  return nodeMap;
+}
 
+function isValidRawEdge(edge: KnowledgeGraphData['edges'][number] | undefined): boolean {
+  return Boolean(edge?.source && edge.target && edge.relationship && edge.source !== edge.target);
+}
+
+function indexKnowledgeEdge(
+  a: WorkspaceNode,
+  b: WorkspaceNode,
+  neighbors: Map<string, Set<string>>,
+  entitiesBySource: Map<string, Set<string>>
+) {
+  a.degree += 1;
+  b.degree += 1;
+  addToSetMap(neighbors, a.id, b.id);
+  addToSetMap(neighbors, b.id, a.id);
+  if (a.isSource && !b.isSource) {
+    b.sourceIds.push(a.id);
+    addToSetMap(entitiesBySource, a.id, b.id);
+  }
+}
+
+/**
+ * The universal graph already contains one `Document` node per source (its id is the source id) with
+ * MENTIONS edges to every extracted entity. That is all the cross-highlighting needs, so the
+ * source → entity and entity → source indexes are derived here instead of fetched separately.
+ */
+export function deriveWorkspaceGraph(raw: KnowledgeGraphData | undefined): WorkspaceGraph {
+  const entitiesBySource = new Map<string, Set<string>>();
+  const neighbors = new Map<string, Set<string>>();
+  if (!raw) return { nodes: [], links: [], entitiesBySource, neighbors };
+
+  const nodeMap = buildNodeMap(raw.nodes);
   const seen = new Set<string>();
   const links: WorkspaceLink[] = [];
   for (const e of raw.edges) {
-    if (!e?.source || !e?.target || !e.relationship || e.source === e.target) continue;
+    if (!isValidRawEdge(e)) continue;
     const a = nodeMap.get(e.source);
     const b = nodeMap.get(e.target);
     if (!a || !b) continue;
@@ -272,17 +305,7 @@ export function deriveWorkspaceGraph(raw: KnowledgeGraphData | undefined): Works
     seen.add(key);
     links.push({ source: e.source, target: e.target, relationship: e.relationship, description: e.description?.trim() || undefined });
     if (isPersonalRelationship(e.relationship) || a.isUser || b.isUser) continue;
-    a.degree += 1;
-    b.degree += 1;
-    if (!neighbors.has(a.id)) neighbors.set(a.id, new Set());
-    if (!neighbors.has(b.id)) neighbors.set(b.id, new Set());
-    neighbors.get(a.id)!.add(b.id);
-    neighbors.get(b.id)!.add(a.id);
-    if (a.isSource && !b.isSource) {
-      b.sourceIds.push(a.id);
-      if (!entitiesBySource.has(a.id)) entitiesBySource.set(a.id, new Set());
-      entitiesBySource.get(a.id)!.add(b.id);
-    }
+    indexKnowledgeEdge(a, b, neighbors, entitiesBySource);
   }
 
   return { nodes: Array.from(nodeMap.values()), links, entitiesBySource, neighbors };
@@ -327,20 +350,28 @@ export function useRebuildRelations() {
   useEffect(() => {
     if (pollUntil === null) return;
     const id = setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
+      void queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
       if (Date.now() >= pollUntil) {
-        queryClient.invalidateQueries({ queryKey: ['curiosity'] });
+        void queryClient.invalidateQueries({ queryKey: ['curiosity'] });
         setPollUntil(null);
       }
     }, REBUILD_POLL_MS);
     return () => clearInterval(id);
   }, [pollUntil, queryClient]);
 
+  let error: string | null = null;
+  if (mutation.isError) {
+    error =
+      getHttpStatus(mutation.error) === 429
+        ? 'Rebuilt recently. Try again in a while.'
+        : 'Rebuild failed. Try again.';
+  }
+
   return {
     rebuild: mutation.mutate,
     isRebuilding: mutation.isPending || pollUntil !== null,
     /** Set when the request itself failed, e.g. the hourly rebuild limit. */
-    error: mutation.isError ? (getHttpStatus(mutation.error) === 429 ? 'Rebuilt recently. Try again in a while.' : 'Rebuild failed. Try again.') : null,
+    error,
   };
 }
 
@@ -354,6 +385,8 @@ interface PendingSourceBase {
   input: string;
   /** A PDF, Word, text or Markdown file to upload; kept so a failed upload can be retried. */
   file?: File;
+  /** The session this ingest belongs to (null when starting a new session or library-only). */
+  targetSessionId?: string | null;
 }
 
 /** An optimistic row: ingesting → ready (then removed) | failed → ingesting again on retry. */
@@ -370,8 +403,8 @@ export type PendingSource = PendingSourceBase &
     | { status: 'failed'; error: string }
   );
 
-function ingestBase({ tempId, kind, title, input, file }: PendingSource): PendingSourceBase {
-  return { tempId, kind, title, input, file };
+function ingestBase({ tempId, kind, title, input, file, targetSessionId }: PendingSource): PendingSourceBase {
+  return { tempId, kind, title, input, file, targetSessionId };
 }
 
 /** How each ingest phase reads in the UI. */
@@ -383,6 +416,16 @@ export const INGEST_PHASE_COPY = {
 // When an ingesting source is shown as indexing, and how long a finished one stays listed
 const READING_MS = 1400;
 const READY_LINGER_MS = 6000;
+
+let nextTempId = 0;
+
+function createTempId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  nextTempId += 1;
+  return `tmp-${nextTempId}`;
+}
 
 /** Creates the source: uploads its file, or sends its link. With a session id, it joins that session. */
 async function sendSource(item: PendingSourceBase, sessionId: string | null): Promise<Source> {
@@ -425,7 +468,17 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
         if (item.file && item.file.size > MAX_UPLOAD_MB * 1024 * 1024) {
           throw new Error(`${item.file.name} is larger than the ${MAX_UPLOAD_MB} MB limit.`);
         }
-        const targetId = sessionId ?? (ensureSession ? await ensureSession(item.title) : null);
+        const targetId =
+          item.targetSessionId !== undefined && item.targetSessionId !== null
+            ? item.targetSessionId
+            : ensureSession
+              ? await ensureSession(item.title)
+              : null;
+        if (targetId && item.targetSessionId !== targetId) {
+          setPending((prev) =>
+            prev.map((p) => (p.tempId === item.tempId ? { ...p, targetSessionId: targetId } : p))
+          );
+        }
         const created = await sendSource(item, targetId);
 
         if (created?.status === 'failed') {
@@ -443,10 +496,13 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
           );
           setTimeout(() => setPending((prev) => prev.filter((p) => !(p.tempId === item.tempId && p.status === 'ready'))), READY_LINGER_MS);
         }
-        queryClient.invalidateQueries({ queryKey: ['sources'] });
-        queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
-        queryClient.invalidateQueries({ queryKey: ['curiosity'] });
-        if (targetId) queryClient.invalidateQueries({ queryKey: ['session-sources', targetId] });
+        void queryClient.invalidateQueries({ queryKey: ['sources'] });
+        void queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
+        void queryClient.invalidateQueries({ queryKey: ['curiosity'] });
+        if (targetId) {
+          void queryClient.invalidateQueries({ queryKey: ['session-sources', targetId] });
+          void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+        }
       } catch (err) {
         if (getHttpStatus(err) === 429) rateLimitManager.notify(err);
         setPending((prev) =>
@@ -454,27 +510,28 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
         );
       }
     },
-    [ensureSession, queryClient, sessionId]
+    [ensureSession, queryClient]
   );
 
   const ingest = useCallback(
-    (fallbackKind: SourceKind, input: string, file?: File) => {
+    (fallbackKind: SourceKind, input: string, file?: File, options?: { forceNewSession?: boolean }) => {
       const trimmed = input.trim();
       if (!trimmed) return;
       const item: PendingSource & { status: 'ingesting' } = {
-        tempId: Math.random().toString(36).slice(2, 10),
+        tempId: createTempId(),
         kind: inferKindFromInput(trimmed, fallbackKind),
         title: normalizeSourceTitle(trimmed, trimmed),
         input: trimmed,
         file,
+        targetSessionId: options?.forceNewSession ? null : sessionId,
         status: 'ingesting',
         phase: 'reading',
         attempt: 1,
       };
       setPending((prev) => [item, ...prev]);
-      run(item);
+      void run(item);
     },
-    [run]
+    [run, sessionId]
   );
 
   const retry = useCallback(
@@ -488,7 +545,7 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
         attempt: Date.now(),
       };
       setPending((prev) => prev.map((p) => (p.tempId === tempId ? next : p)));
-      run(next);
+      void run(next);
     },
     [pending, run]
   );

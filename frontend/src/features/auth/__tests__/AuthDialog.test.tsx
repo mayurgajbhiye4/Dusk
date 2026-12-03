@@ -85,4 +85,15 @@ describe('AuthDialog', () => {
     await waitFor(() => expect(login).toHaveBeenCalledWith({ email: 'ada@example.com', password: 'longenough' }));
     expect(register).toHaveBeenCalledWith({ email: 'ada@example.com', password: 'longenough', name: 'Ada Lovelace' });
   });
+
+  it('clears validation errors when returning to the email step', () => {
+    renderDialog();
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'ada@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /continue with email/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^log in$/i }));
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /^change$/i }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

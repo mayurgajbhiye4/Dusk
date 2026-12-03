@@ -1,11 +1,12 @@
 """Source service — CRUD operations and end-to-end ingestion pipeline into source_chunks."""
 
+import asyncio
 import hashlib
 import uuid
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -61,6 +62,9 @@ async def fail_abandoned_ingests(db: AsyncSession, user_id: uuid.UUID) -> None:
 # The library's filter kinds, worked out the same way as the client's getSourceKind (sourceMeta.ts), first match wins
 SOURCE_KINDS = ("pdf", "youtube", "github", "web", "notes")
 _NOTE_TYPES = (SourceType.markdown, SourceType.txt, SourceType.docx, SourceType.notion)
+_YOUTUBE_DOMAIN = "youtube.com"
+_YOUTUBE_SHORT_DOMAIN = "youtu.be"
+_GITHUB_DOMAIN = "github.com"
 
 
 def source_kind_expr():
@@ -71,12 +75,12 @@ def source_kind_expr():
         (
             or_(
                 Source.source_type == SourceType.youtube,
-                uri.contains("youtube.com"),
-                uri.contains("youtu.be"),
+                uri.contains(_YOUTUBE_DOMAIN),
+                uri.contains(_YOUTUBE_SHORT_DOMAIN),
             ),
             "youtube",
         ),
-        (or_(Source.source_type == SourceType.github, uri.contains("github.com")), "github"),
+        (or_(Source.source_type == SourceType.github, uri.contains(_GITHUB_DOMAIN)), "github"),
         (
             or_(Source.source_type == SourceType.pdf, uri.endswith(".pdf"), title.endswith(".pdf")),
             "pdf",
@@ -147,6 +151,28 @@ async def count_user_sources_by_kind(db: AsyncSession, user_id: uuid.UUID) -> di
     return {"total": sum(by_kind.values()), "by_kind": by_kind}
 
 
+async def _try_extract_youtube(url: str, fallback_title: str | None) -> tuple[str, str | None]:
+    try:
+        from app.tools.youtube_transcript import YouTubeTranscriptTool
+
+        yt_res = await YouTubeTranscriptTool().get_transcript(url)
+        return yt_res.get("text", ""), yt_res.get("title") or fallback_title
+    except Exception as yt_err:
+        logger.warning(f"YouTube transcript extraction failed, falling back to web: {yt_err}")
+        return "", fallback_title
+
+
+async def _try_extract_github(url: str, fallback_title: str | None) -> tuple[str, str | None]:
+    try:
+        from app.services.extractors.github_repo import GitHubRepoExtractor
+
+        gh_res = await GitHubRepoExtractor().extract(url)
+        return gh_res.get("text", ""), gh_res.get("metadata", {}).get("repo") or fallback_title
+    except Exception as gh_err:
+        logger.warning(f"GitHub extraction failed, falling back to web: {gh_err}")
+        return "", fallback_title
+
+
 async def _extract_from_url(source: Source) -> tuple[str, str | None, str | None]:
     """
     Fetches the source's URL content: YouTube transcript, GitHub repo, or else PDF, Word (.docx) or
@@ -157,27 +183,10 @@ async def _extract_from_url(source: Source) -> tuple[str, str | None, str | None
     url = source.canonical_uri.strip()
     text, title = "", source.title
     try:
-        if "youtube.com" in url or "youtu.be" in url:
-            try:
-                from app.tools.youtube_transcript import YouTubeTranscriptTool
-
-                yt_res = await YouTubeTranscriptTool().get_transcript(url)
-                text = yt_res.get("text", "")
-                title = yt_res.get("title") or title
-            except Exception as yt_err:
-                logger.warning(
-                    f"YouTube transcript extraction failed, falling back to web: {yt_err}"
-                )
-
-        elif "github.com" in url:
-            try:
-                from app.services.extractors.github_repo import GitHubRepoExtractor
-
-                gh_res = await GitHubRepoExtractor().extract(url)
-                text = gh_res.get("text", "")
-                title = gh_res.get("metadata", {}).get("repo") or title
-            except Exception as gh_err:
-                logger.warning(f"GitHub extraction failed, falling back to web: {gh_err}")
+        if _YOUTUBE_DOMAIN in url or _YOUTUBE_SHORT_DOMAIN in url:
+            text, title = await _try_extract_youtube(url, title)
+        elif _GITHUB_DOMAIN in url:
+            text, title = await _try_extract_github(url, title)
 
         if not text:
             extract_res = await extract_url(url)
@@ -245,9 +254,36 @@ async def ingest_source(db: AsyncSession, source: Source) -> Source:
 
     extracted_text = extracted_text.replace("\x00", "").strip()
 
+    previous_hash = source.content_hash
+    new_hash = hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()
+
     source.title = extracted_title or "Untitled Source"
     source.content_text = extracted_text
-    source.content_hash = hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()
+    source.content_hash = new_hash
+
+    # Skip re-chunking & re-embedding on re-ingest when extracted content is identical and already embedded
+    if previous_hash and previous_hash == new_hash:
+        existing_chunk_count = await db.scalar(
+            select(func.count(SourceChunk.id)).where(
+                SourceChunk.source_id == source.id,
+                SourceChunk.embedding.is_not(None),
+            )
+        )
+        if existing_chunk_count and existing_chunk_count > 0:
+            transition_source(source, SourceStatus.indexed)
+            source.last_indexed_at = datetime.now(UTC)
+            source.metadata_ = {
+                **(source.metadata_ or {}),
+                "chunk_count": int(existing_chunk_count),
+            }
+            await db.commit()
+            await db.refresh(source)
+            logger.info(
+                "Skipped re-embedding unchanged source content",
+                source_id=str(source.id),
+                chunk_count=int(existing_chunk_count),
+            )
+            return source
 
     # 2. Chunking
     chunks = chunk_text(extracted_text, max_chunk_size=1200, overlap=150)
@@ -256,7 +292,7 @@ async def ingest_source(db: AsyncSession, source: Source) -> Source:
 
     # 3. Generate Vector Embeddings. Without real ones nothing is saved: the source fails and can be retried.
     try:
-        embeddings = await generate_embeddings(chunks)
+        embeddings = await generate_embeddings(chunks, user_id=str(source.user_id))
     except (EmbeddingUnavailable, RateLimitError) as emb_err:
         logger.error(
             "Couldn't embed chunks, ingestion failed", source_id=str(source.id), error=str(emb_err)
@@ -266,7 +302,8 @@ async def ingest_source(db: AsyncSession, source: Source) -> Source:
         await db.refresh(source)
         return source
 
-    # 4. Save Chunks into source_chunks table
+    # 4. Replace any existing chunks for this source and save the newly embedded chunks
+    await db.execute(delete(SourceChunk).where(SourceChunk.source_id == source.id))
     for i, (chunk_content, emb) in enumerate(zip(chunks, embeddings, strict=False)):
         chunk_record = SourceChunk(
             source_id=source.id,
@@ -295,7 +332,8 @@ async def ingest_source(db: AsyncSession, source: Source) -> Source:
         from app.memory.store import invalidate_prompts_cache
 
         if graph_engine and graph_engine.driver:
-            graph_engine.extract_graph_from_text(
+            await asyncio.to_thread(
+                graph_engine.extract_graph_from_text,
                 text=extracted_text[:2500],
                 source_id=str(source.id),
                 source_title=source.title,
@@ -379,9 +417,9 @@ def _infer_type(url: str | None, given: SourceType | None) -> SourceType:
         return SourceType.pdf
     if path.endswith(".docx"):
         return SourceType.docx
-    if "youtube.com" in u or "youtu.be" in u:
+    if _YOUTUBE_DOMAIN in u or _YOUTUBE_SHORT_DOMAIN in u:
         return SourceType.youtube
-    if "github.com" in u:
+    if _GITHUB_DOMAIN in u:
         return SourceType.github
     return given or SourceType.website
 

@@ -19,7 +19,7 @@ const DropdownMenuContent = React.forwardRef<
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        'z-50 min-w-[12rem] rounded-4xl glass-strong text-slate-900 dark:text-popover-foreground p-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.12)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.85)]',
+        'z-50 min-w-[12rem] rounded-4xl glass-strong text-popover-foreground p-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.85)]',
         'ui-overlay origin-(--radix-dropdown-menu-content-transform-origin)',
         className
       )}
@@ -36,7 +36,7 @@ const DropdownMenuItem = React.forwardRef<
   <DropdownMenuPrimitive.Item
     ref={ref}
     className={cn(
-      'relative flex cursor-pointer select-none items-center rounded-lg px-3 py-1.5 text-xs text-slate-700 dark:text-[#F4F4F5] outline-none transition-colors',
+      'relative flex cursor-pointer select-none items-center rounded-lg px-3 py-1.5 text-xs text-[#F4F4F5] outline-none transition-colors',
       'hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] focus:bg-[var(--ws-card-hover)] focus:text-[var(--ws-ink)]',
       'data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
       inset && 'pl-8',
@@ -59,7 +59,7 @@ const DropdownMenuCheckboxItem = React.forwardRef<
       onSelect?.(e);
     }}
     className={cn(
-      'relative flex cursor-pointer select-none items-center gap-2.5 rounded-lg py-1.5 pl-3 pr-8 text-xs text-slate-700 dark:text-[#F4F4F5] outline-none transition-colors',
+      'relative flex cursor-pointer select-none items-center gap-2.5 rounded-lg py-1.5 pl-3 pr-8 text-xs text-[#F4F4F5] outline-none transition-colors',
       'hover:bg-[var(--ws-card-hover)] hover:text-[var(--ws-ink)] focus:bg-[var(--ws-card-hover)] focus:text-[var(--ws-ink)]',
       'data-[disabled]:pointer-events-none data-[disabled]:opacity-50',
       className

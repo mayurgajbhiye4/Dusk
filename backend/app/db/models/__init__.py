@@ -2,6 +2,7 @@
 
 from app.db.models.answer_evaluation import AnswerEvaluation
 from app.db.models.chat_message import ChatMessage
+from app.db.models.curiosity_prompt_cache import CuriosityPromptCache
 from app.db.models.message_citation import MessageCitation
 from app.db.models.oauth_account import OAuthAccount
 from app.db.models.research_session import ResearchSession
@@ -22,4 +23,5 @@ __all__ = [
     "MessageCitation",
     "SessionMemory",
     "AnswerEvaluation",
+    "CuriosityPromptCache",
 ]

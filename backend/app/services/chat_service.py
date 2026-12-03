@@ -1,9 +1,12 @@
 """Chat service."""
 
+import asyncio
 import json
 import re
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass, field
+from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from sqlalchemy import select
@@ -34,17 +37,15 @@ REFERENCES_MARKER = "\n\n---\n**References**\n"
 
 STEP_DESCRIPTIONS = {
     "retrieve": "Searching your library and knowledge graph",
-    "web_search": "Searching the web for sources",
     "evaluate": "Checking the evidence",
     "generate": "Reasoning over the evidence",
 }
 RETRY_STEP = {
     "library": "Not enough evidence yet, searching your library again for: {query}",
-    "web": "Not enough evidence yet, searching the web for: {query}",
 }
 # Shown between the queries of a multi-query search
 QUERY_SEPARATOR = " · "
-NODE_SEARCH_SOURCE = {"retrieve": "library", "web_search": "web"}
+NODE_SEARCH_SOURCE = {"retrieve": "library"}
 
 
 def _is_answer_token(event: dict) -> bool:
@@ -277,240 +278,272 @@ def merge_consecutive_turns(messages: list[BaseMessage]) -> list[BaseMessage]:
     return merged
 
 
-async def stream_chat_response(
-    db: AsyncSession, session_id: uuid.UUID, message_in: ChatMessageCreate, user_id: uuid.UUID
-) -> AsyncGenerator[str, None]:
-    # Load prior turns before saving the new message so it isn't counted twice
-    history = await load_conversation_history(db, session_id)
+_URL_PATTERN = r'https?://[^\s<>"]+|www\.[^\s<>"]+'
 
-    # Save user message
-    user_msg = ChatMessage(session_id=session_id, role=MessageRole.user, content=message_in.content)
-    db.add(user_msg)
-    await touch_session(db, session_id)
-    await db.commit()
 
-    # Get session sources
+@dataclass
+class _StreamState:
+    follow_up_filter: FollowUpStreamFilter = field(default_factory=FollowUpStreamFilter)
+    limiter: AnswerLineLimiter = field(
+        default_factory=lambda: AnswerLineLimiter(settings.CHAT_MAX_ANSWER_LINES)
+    )
+    stream_error: Exception | None = None
+    citations_data: list = field(default_factory=list)
+    model_follow_ups: list[str] = field(default_factory=list)
+    model_relations: list[dict] = field(default_factory=list)
+    model_threads: list[dict] = field(default_factory=list)
+    model_evidence: dict = field(default_factory=dict)
+    model_contexts: list[str] = field(default_factory=list)
+    model_session_title: str | None = None
+    retrieval_output: dict = field(default_factory=dict)
+    # How the evidence was found, streamed live and saved with the answer
+    research_trace: dict = field(
+        default_factory=lambda: {"searches": [], "retries": 0, "verdict": None}
+    )
+    retry_query: str | None = None
+
+
+def _sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+async def _attach_single_url(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user_id: uuid.UUID,
+    raw_url: str,
+    source_ids: list[str],
+) -> None:
+    from app.schemas.sources import SourceCreate
+    from app.services.source_service import create_source
+
+    clean_url = raw_url.rstrip(".,;!?)")
+    if clean_url.lower().startswith("www."):
+        clean_url = f"https://{clean_url}"
+    try:
+        src = await create_source(db=db, source_in=SourceCreate(url=clean_url), user_id=user_id)
+        if not (src and src.id):
+            return
+        link_stmt = select(SessionSource).where(
+            SessionSource.session_id == session_id, SessionSource.source_id == src.id
+        )
+        link_res = await db.execute(link_stmt)
+        if not link_res.scalars().first():
+            db.add(SessionSource(session_id=session_id, source_id=src.id))
+            await db.commit()
+        if str(src.id) not in source_ids:
+            source_ids.append(str(src.id))
+    except Exception as e:
+        logger.warning("Couldn't add URL from message as a source", url=clean_url, error=str(e))
+
+
+async def _load_session_sources_with_urls(
+    db: AsyncSession, session_id: uuid.UUID, user_id: uuid.UUID, content: str
+) -> list[str]:
     stmt = select(SessionSource.source_id).where(SessionSource.session_id == session_id)
     result = await db.execute(stmt)
     source_ids = [str(row) for row in result.scalars().all()]
 
     # Auto-detect URLs in user message (e.g. YouTube, GitHub, web links)
+    detected_urls = re.findall(_URL_PATTERN, content)
+    for raw_url in detected_urls:
+        await _attach_single_url(db, session_id, user_id, raw_url, source_ids)
+    return source_ids
 
-    url_pattern = r'https?://[^\s<>"]+|www\.[^\s<>"]+'
-    detected_urls = re.findall(url_pattern, message_in.content)
-    if detected_urls:
-        from app.schemas.sources import SourceCreate
-        from app.services.source_service import create_source
 
-        for raw_url in detected_urls:
-            clean_url = raw_url.rstrip(".,;!?)")
-            try:
-                src_in = SourceCreate(url=clean_url)
-                src = await create_source(db=db, source_in=src_in, user_id=user_id)
-                if src and src.id:
-                    link_stmt = select(SessionSource).where(
-                        SessionSource.session_id == session_id, SessionSource.source_id == src.id
-                    )
-                    link_res = await db.execute(link_stmt)
-                    if not link_res.scalars().first():
-                        db.add(SessionSource(session_id=session_id, source_id=src.id))
-                        await db.commit()
-                    if str(src.id) not in source_ids:
-                        source_ids.append(str(src.id))
-            except Exception as e:
-                logger.warning(
-                    "Couldn't add URL from message as a source", url=clean_url, error=str(e)
-                )
+def _extract_part_text(part: Any) -> str:
+    if isinstance(part, dict) and part.get("text"):
+        return part["text"]
+    if isinstance(part, str):
+        return part
+    return ""
 
-    graph = build_graph()
 
-    state = {
-        "session_id": str(session_id),
-        "user_id": str(user_id),
-        "messages": merge_consecutive_turns(history + [HumanMessage(content=message_in.content)]),
-        "question": message_in.content,
-        "source_ids": source_ids,
-        "needs_web_search": message_in.force_web_search,
+def _extract_chunk_delta(chunk: Any) -> str:
+    content = chunk.content
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(_extract_part_text(part) for part in content)
+    return ""
+
+
+def _handle_chain_start(name: str, ctx: _StreamState) -> dict:
+    step_event = {"status": "step", "stage": name, "step": STEP_DESCRIPTIONS[name]}
+    if name in NODE_SEARCH_SOURCE:
+        step_event["source"] = NODE_SEARCH_SOURCE[name]
+        if ctx.retry_query:
+            step_event["query"] = ctx.retry_query
+    return step_event
+
+
+def _handle_model_stream(event: dict, ctx: _StreamState) -> dict | None:
+    chunk = event.get("data", {}).get("chunk")
+    if not chunk:
+        return None
+    delta = _extract_chunk_delta(chunk)
+    # The follow-up block after the marker is held back. Past the line limit the rest of the
+    # generation is dropped, but the stream is still drained so the generate node finishes
+    # and reports its citations and follow-ups.
+    allowed = ctx.limiter.feed(ctx.follow_up_filter.feed(delta))
+    return {"delta": allowed} if allowed else None
+
+
+def _handle_search_end(name: str, output: Any, ctx: _StreamState) -> dict | None:
+    if not isinstance(output, dict):
+        return None
+    if name == "retrieve":
+        ctx.retrieval_output = output
+    if not output.get("searched"):
+        return None
+    # One search may run several queries; report them together
+    new_searches = (
+        output["searched"][len(ctx.research_trace["searches"]) :] or output["searched"][-1:]
+    )
+    ctx.research_trace["searches"] = output["searched"]
+    return {
+        "status": "search",
+        "source": new_searches[0]["source"],
+        "query": QUERY_SEPARATOR.join(s["query"] for s in new_searches),
+        "found": sum(s.get("found", 0) for s in new_searches),
     }
 
-    config = {"configurable": {"db": db}}
 
-    follow_up_filter = FollowUpStreamFilter()
-    limiter = AnswerLineLimiter(settings.CHAT_MAX_ANSWER_LINES)
-    stream_error: Exception | None = None
-    citations_data = []
-    model_follow_ups: list[str] = []
-    model_relations: list[dict] = []
-    model_threads: list[dict] = []
-    model_evidence: dict = {}
-    model_contexts: list[str] = []
-    retrieval_output: dict = {}
-    # How the evidence was found, streamed live and saved with the answer
-    research_trace: dict = {"searches": [], "retries": 0, "verdict": None}
-    retry_query: str | None = None
-
-    try:
-        async for event in graph.astream_events(state, config=config, version="v2"):
-            kind = event.get("event")
-            name = event.get("name")
-
-            # Emit stage progression steps for UI (searches say where, and the rewritten query on a retry)
-            if kind == "on_chain_start" and name in STEP_DESCRIPTIONS:
-                step_event = {"status": "step", "stage": name, "step": STEP_DESCRIPTIONS[name]}
-                if name in NODE_SEARCH_SOURCE:
-                    step_event["source"] = NODE_SEARCH_SOURCE[name]
-                    if retry_query:
-                        step_event["query"] = retry_query
-                yield f"data: {json.dumps(step_event)}\n\n"
-
-            # Emit token deltas as they are generated by Gemini/LLM (the answer only, never the evidence grader)
-            elif kind == "on_chat_model_stream" and _is_answer_token(event):
-                chunk = event.get("data", {}).get("chunk")
-                if chunk:
-                    content = chunk.content
-                    delta = ""
-                    if isinstance(content, str):
-                        delta = content
-                    elif isinstance(content, list):
-                        for part in content:
-                            if isinstance(part, dict) and part.get("text"):
-                                delta += part["text"]
-                            elif isinstance(part, str):
-                                delta += part
-                    # The follow-up block after the marker is held back. Past the line limit the rest of the
-                    # generation is dropped, but the stream is still drained so the generate node finishes
-                    # and reports its citations and follow-ups.
-                    allowed = limiter.feed(follow_up_filter.feed(delta))
-                    if allowed:
-                        yield f"data: {json.dumps({'delta': allowed})}\n\n"
-
-            # Capture retrieval evidence (for follow-up suggestions) and report what each search found
-            elif kind == "on_chain_end" and name in NODE_SEARCH_SOURCE:
-                output = event.get("data", {}).get("output")
-                if not isinstance(output, dict):
-                    continue
-                if name == "retrieve":
-                    retrieval_output = output
-                if output.get("searched"):
-                    # One search may run several queries; report them together
-                    new_searches = (
-                        output["searched"][len(research_trace["searches"]) :]
-                        or output["searched"][-1:]
-                    )
-                    research_trace["searches"] = output["searched"]
-                    search_event = {
-                        "status": "search",
-                        "source": new_searches[0]["source"],
-                        "query": QUERY_SEPARATOR.join(s["query"] for s in new_searches),
-                        "found": sum(s.get("found", 0) for s in new_searches),
-                    }
-                    yield f"data: {json.dumps(search_event)}\n\n"
-            elif kind == "on_chain_end" and name == "evaluate":
-                # The evidence check's verdict; when it fell short, which rewritten search runs next
-                output = event.get("data", {}).get("output")
-                if not isinstance(output, dict):
-                    continue
-                verdict = output.get("evidence_verdict")
-                evidence_event = {
-                    "status": "evidence",
-                    "sufficient": verdict.get("sufficient") if verdict else None,
-                    "reason": verdict.get("reason", "") if verdict else "",
-                }
-                if verdict:
-                    research_trace["verdict"] = {
-                        "sufficient": verdict["sufficient"],
-                        "reason": verdict.get("reason", ""),
-                    }
-                # Off-topic sources the check set aside this time
-                rejected = output.get("rejected") or []
-                dropped = max(len(rejected) - research_trace.get("dropped", 0), 0)
-                if dropped:
-                    research_trace["dropped"] = len(rejected)
-                    evidence_event["dropped"] = dropped
-                if output.get("next_source") in RETRY_STEP:
-                    queries = output.get("search_queries") or [output.get("search_query") or ""]
-                    retry_query = QUERY_SEPARATOR.join(queries)
-                    evidence_event["queries"] = queries
-                    research_trace["retries"] = output.get(
-                        "retrieval_attempts", research_trace["retries"] + 1
-                    )
-                    evidence_event["retry"] = {
-                        "source": output["next_source"],
-                        "query": retry_query,
-                        "attempt": research_trace["retries"],
-                        "max_attempts": settings.CHAT_MAX_RETRIEVAL_RETRIES,
-                    }
-                    evidence_event["step"] = RETRY_STEP[output["next_source"]].format(
-                        query=retry_query
-                    )
-                yield f"data: {json.dumps(evidence_event)}\n\n"
-            elif kind == "on_chain_end" and name == "generate":
-                output = event.get("data", {}).get("output")
-                if isinstance(output, dict):
-                    citations_data = output.get("citations", [])
-                    model_follow_ups = output.get("follow_ups") or []
-                    model_relations = output.get("relations") or []
-                    model_threads = output.get("threads") or []
-                    model_evidence = output.get("evidence") or {}
-                    model_contexts = output.get("contexts") or []
-    except Exception as e:
-        stream_error = e
-        logger.error("Research chat generation failed", session_id=str(session_id), error=str(e))
-
-    tail = limiter.feed(follow_up_filter.flush())
-    if tail:
-        yield f"data: {json.dumps({'delta': tail})}\n\n"
-
-    if not limiter.text.strip():
-        # Nothing was generated: tell the user why, and keep the failed reply out of the chat history
-        yield f"data: {json.dumps(describe_generation_error(stream_error))}\n\n"
+def _apply_retry_info(output: dict, ctx: _StreamState, evidence_event: dict) -> None:
+    next_source = output.get("next_source")
+    if next_source not in RETRY_STEP:
         return
+    queries = output.get("search_queries") or [output.get("search_query") or ""]
+    ctx.retry_query = QUERY_SEPARATOR.join(queries)
+    evidence_event["queries"] = queries
+    ctx.research_trace["retries"] = output.get(
+        "retrieval_attempts", ctx.research_trace["retries"] + 1
+    )
+    evidence_event["retry"] = {
+        "source": next_source,
+        "query": ctx.retry_query,
+        "attempt": ctx.research_trace["retries"],
+        "max_attempts": settings.CHAT_MAX_RETRIEVAL_RETRIES,
+    }
+    evidence_event["step"] = RETRY_STEP[next_source].format(query=ctx.retry_query)
 
-    closing = limiter.closing()
-    if closing:
-        yield f"data: {json.dumps({'delta': closing})}\n\n"
-    answer_text = (limiter.text + closing).strip()
-    formatted_citations = format_citations(citations_data)
-    if limiter.truncated:
+
+def _handle_evaluate_end(output: Any, ctx: _StreamState) -> dict | None:
+    if not isinstance(output, dict):
+        return None
+    verdict = output.get("evidence_verdict")
+    evidence_event: dict[str, Any] = {
+        "status": "evidence",
+        "sufficient": verdict.get("sufficient") if verdict else None,
+        "reason": verdict.get("reason", "") if verdict else "",
+    }
+    if verdict:
+        ctx.research_trace["verdict"] = {
+            "sufficient": verdict["sufficient"],
+            "reason": verdict.get("reason", ""),
+        }
+    # Off-topic sources the check set aside this time
+    rejected = output.get("rejected") or []
+    dropped = max(len(rejected) - ctx.research_trace.get("dropped", 0), 0)
+    if dropped:
+        ctx.research_trace["dropped"] = len(rejected)
+        evidence_event["dropped"] = dropped
+    _apply_retry_info(output, ctx, evidence_event)
+    return evidence_event
+
+
+def _handle_generate_end(output: Any, ctx: _StreamState) -> None:
+    if not isinstance(output, dict):
+        return
+    ctx.citations_data = output.get("citations", [])
+    ctx.model_follow_ups = output.get("follow_ups") or []
+    ctx.model_relations = output.get("relations") or []
+    ctx.model_threads = output.get("threads") or []
+    ctx.model_evidence = output.get("evidence") or {}
+    ctx.model_contexts = output.get("contexts") or []
+    ctx.model_session_title = output.get("session_title")
+
+
+def _handle_chain_end(name: str | None, output: Any, ctx: _StreamState) -> dict | None:
+    if name in NODE_SEARCH_SOURCE:
+        return _handle_search_end(name, output, ctx)
+    if name == "evaluate":
+        return _handle_evaluate_end(output, ctx)
+    if name == "generate":
+        _handle_generate_end(output, ctx)
+    return None
+
+
+def _process_graph_event(event: dict, ctx: _StreamState) -> dict | None:
+    kind = event.get("event")
+    name = event.get("name")
+    # Emit stage progression steps for UI (searches say where, and the rewritten query on a retry)
+    if kind == "on_chain_start" and name in STEP_DESCRIPTIONS:
+        return _handle_chain_start(name, ctx)
+    # Emit token deltas as they are generated by Gemini/LLM (the answer only, never the evidence grader)
+    if kind == "on_chat_model_stream" and _is_answer_token(event):
+        return _handle_model_stream(event, ctx)
+    if kind == "on_chain_end":
+        return _handle_chain_end(name, event.get("data", {}).get("output"), ctx)
+    return None
+
+
+def _finalize_answer(ctx: _StreamState, closing: str) -> tuple[str, list[dict], str]:
+    answer_text = (ctx.limiter.text + closing).strip()
+    formatted_citations = format_citations(ctx.citations_data)
+    if ctx.limiter.truncated:
         # Only keep sources still cited in the part of the answer that was kept
         kept_nums = {int(n) for n in re.findall(r"\[(\d+)\]", answer_text)}
         formatted_citations = [c for c in formatted_citations if c["citation_index"] in kept_nums]
-
-    # Append the reference list (streamed too, so it appears before the done event)
     references_md = build_references_markdown(formatted_citations)
-    if references_md:
-        yield f"data: {json.dumps({'delta': references_md})}\n\n"
-    last_message = answer_text + references_md
+    return answer_text, formatted_citations, references_md
 
+
+async def _resolve_suggestions_and_extras(
+    question: str,
+    user_id: str,
+    ctx: _StreamState,
+    formatted_citations: list[dict],
+) -> tuple[list[str], dict | None]:
     # Research threads the answer model wrote; when it wrote none, ones built from the graph and the
-    # retrieved library sources (no extra LLM call, no web search)
-    threads: list[dict] = model_threads[: settings.CHAT_SUGGESTION_COUNT]
+    # retrieved library sources (no extra LLM call)
+    threads: list[dict] = ctx.model_threads[: settings.CHAT_SUGGESTION_COUNT]
     try:
         if not threads:
             threads = await suggest_threads(
-                question=message_in.content,
-                user_id=str(user_id),
-                graph_evidence=retrieval_output.get("graph_evidence"),
-                retrieved_chunks=retrieval_output.get("retrieved_chunks"),
+                question=question,
+                user_id=user_id,
+                graph_evidence=ctx.retrieval_output.get("graph_evidence"),
+                retrieved_chunks=ctx.retrieval_output.get("retrieved_chunks"),
                 cited_source_ids=[c["source_id"] for c in formatted_citations if c["source_id"]],
                 count=settings.CHAT_SUGGESTION_COUNT,
             )
     except Exception as e:
         print(f"Failed to build follow-up suggestions: {e}")
-    suggestions: list[str] = [t["question"] for t in threads] or model_follow_ups[
+    suggestions: list[str] = [t["question"] for t in threads] or ctx.model_follow_ups[
         : settings.CHAT_SUGGESTION_COUNT
     ]
     answer_extras = build_answer_extras(
-        model_evidence, model_relations, threads, formatted_citations
+        ctx.model_evidence, ctx.model_relations, threads, formatted_citations
     )
+    return suggestions, answer_extras
 
-    # Save assistant message
+
+async def _save_assistant_message_and_citations(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    last_message: str,
+    suggestions: list[str],
+    ctx: _StreamState,
+    answer_extras: dict | None,
+    formatted_citations: list[dict],
+) -> ChatMessage:
     asst_msg = ChatMessage(
         session_id=session_id,
         role=MessageRole.assistant,
         content=last_message,
         suggested_questions=suggestions or None,
-        research_trace=research_trace if research_trace["searches"] else None,
+        research_trace=ctx.research_trace if ctx.research_trace["searches"] else None,
         answer_extras=answer_extras,
     )
     db.add(asst_msg)
@@ -518,7 +551,7 @@ async def stream_chat_response(
     await db.commit()
     await db.refresh(asst_msg)
 
-    # Save every cited source, including web pages and graph evidence (source_id is null for those)
+    # Save every cited source, including graph evidence (source_id is null for graph citations)
     for c in formatted_citations:
         try:
             db.add(
@@ -541,33 +574,46 @@ async def stream_chat_response(
             print(f"Error saving citation: {cit_err}")
     if formatted_citations:
         await db.commit()
+    return asst_msg
 
-    # Auto-summarize & update session title and summary if needed
-    session_title = None
-    session_summary = None
+
+async def _maybe_update_session_title(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user_query: str,
+    generated_title: str | None,
+    citations_data: list,
+) -> str | None:
     try:
-        from app.services.session_service import update_session_summary_and_title
+        from app.services.session_service import update_session_title
 
         src_titles = [
             c.get("source_title")
             for c in citations_data
             if isinstance(c, dict) and c.get("source_title")
         ]
-        title_res = await update_session_summary_and_title(
+        return await update_session_title(
             db=db,
             session_id=session_id,
-            user_query=message_in.content,
-            assistant_response=answer_text,
+            user_query=user_query,
+            generated_title=generated_title,
             source_titles=src_titles,
         )
-        if title_res:
-            session_title = title_res.get("title")
-            session_summary = title_res.get("summary")
     except Exception as e:
-        print(f"Failed to auto-update session summary/title: {e}")
+        print(f"Failed to auto-update session title: {e}")
+    return None
 
-    # Final event: done signal with full content, citations, and updated title/summary
-    done_payload = {
+
+def _build_done_payload(
+    last_message: str,
+    asst_msg: ChatMessage,
+    formatted_citations: list[dict],
+    suggestions: list[str],
+    answer_extras: dict | None,
+    session_title: str | None,
+    session_summary: str | None,
+) -> dict[str, Any]:
+    done_payload: dict[str, Any] = {
         "done": True,
         "content": last_message,
         "message_id": str(asst_msg.id),
@@ -580,16 +626,26 @@ async def stream_chat_response(
         done_payload["session_title"] = session_title
     if session_summary:
         done_payload["session_summary"] = session_summary
-    yield f"data: {json.dumps(done_payload)}\n\n"
+    return done_payload
 
+
+async def _run_post_response_hooks(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    user_id: uuid.UUID,
+    message_content: str,
+    answer_text: str,
+    asst_msg_id: uuid.UUID,
+    model_contexts: list[str],
+) -> None:
     # Online quality monitoring: score a sample of answers with RAGAS in the background (off by default)
     try:
         from app.evaluation.online import maybe_schedule_online_eval
 
         maybe_schedule_online_eval(
-            message_id=asst_msg.id,
+            message_id=asst_msg_id,
             session_id=session_id,
-            question=message_in.content,
+            question=message_content,
             answer=answer_text,
             contexts=model_contexts,
         )
@@ -605,9 +661,9 @@ async def stream_chat_response(
         await persist_session_memory(
             db=db,
             session_id=session_id,
-            user_query=message_in.content,
+            user_query=message_content,
             assistant_response=answer_text,
-            message_id=asst_msg.id,
+            message_id=asst_msg_id,
         )
     except Exception as e:
         # Non-critical, don't break chat flow
@@ -618,11 +674,99 @@ async def stream_chat_response(
         from app.memory.store import UserMemoryStore
 
         store = UserMemoryStore(str(user_id))
-        store.record_chat_interaction(
-            user_query=message_in.content, session_id=str(session_id), assistant_reply=answer_text
-        )
+        await asyncio.to_thread(store.record_chat_interaction, user_query=message_content)
     except Exception as e:
         # Non-critical, don't break chat flow
         logger.warning(
             "Couldn't record chat in user memory graph", session_id=str(session_id), error=str(e)
         )
+
+
+async def stream_chat_response(
+    db: AsyncSession, session_id: uuid.UUID, message_in: ChatMessageCreate, user_id: uuid.UUID
+) -> AsyncGenerator[str, None]:
+    # Load prior turns before saving the new message so it isn't counted twice
+    history = await load_conversation_history(db, session_id)
+
+    # Save user message
+    user_msg = ChatMessage(session_id=session_id, role=MessageRole.user, content=message_in.content)
+    db.add(user_msg)
+    await touch_session(db, session_id)
+    await db.commit()
+
+    source_ids = await _load_session_sources_with_urls(db, session_id, user_id, message_in.content)
+
+    from app.services.session_service import session_needs_title
+
+    needs_title = await session_needs_title(db, session_id, message_in.content)
+
+    graph = build_graph()
+    state = {
+        "session_id": str(session_id),
+        "user_id": str(user_id),
+        "messages": merge_consecutive_turns(history + [HumanMessage(content=message_in.content)]),
+        "question": message_in.content,
+        "source_ids": source_ids,
+        "needs_session_title": needs_title,
+    }
+    config = {"configurable": {"db": db}}
+    ctx = _StreamState()
+
+    try:
+        async for event in graph.astream_events(state, config=config, version="v2"):
+            payload = _process_graph_event(event, ctx)
+            if payload is not None:
+                yield _sse(payload)
+    except Exception as e:
+        ctx.stream_error = e
+        logger.error("Research chat generation failed", session_id=str(session_id), error=str(e))
+
+    tail = ctx.limiter.feed(ctx.follow_up_filter.flush())
+    if tail:
+        yield _sse({"delta": tail})
+
+    if not ctx.limiter.text.strip():
+        # Nothing was generated: tell the user why, and keep the failed reply out of the chat history
+        yield _sse(describe_generation_error(ctx.stream_error))
+        return
+
+    closing = ctx.limiter.closing()
+    if closing:
+        yield _sse({"delta": closing})
+
+    answer_text, formatted_citations, references_md = _finalize_answer(ctx, closing)
+    # Append the reference list (streamed too, so it appears before the done event)
+    if references_md:
+        yield _sse({"delta": references_md})
+    last_message = answer_text + references_md
+
+    suggestions, answer_extras = await _resolve_suggestions_and_extras(
+        message_in.content, str(user_id), ctx, formatted_citations
+    )
+    asst_msg = await _save_assistant_message_and_citations(
+        db, session_id, last_message, suggestions, ctx, answer_extras, formatted_citations
+    )
+    session_title = (
+        await _maybe_update_session_title(
+            db, session_id, message_in.content, ctx.model_session_title, ctx.citations_data
+        )
+        if needs_title
+        else None
+    )
+
+    # Final event: done signal with full content, citations, and updated title
+    yield _sse(
+        _build_done_payload(
+            last_message,
+            asst_msg,
+            formatted_citations,
+            suggestions,
+            answer_extras,
+            session_title,
+            None,
+        )
+    )
+
+    await _run_post_response_hooks(
+        db, session_id, user_id, message_in.content, answer_text, asst_msg.id, ctx.model_contexts
+    )

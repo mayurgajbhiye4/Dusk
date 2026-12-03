@@ -151,9 +151,9 @@ describe('buildView', () => {
 });
 
 describe('countRelations', () => {
-  it('orders concept relations first, then MENTIONS, then relations about you, each by count; * counts mentions and relations', () => {
+  it('orders concept relations first, then MENTIONS, then relations about you, each by count; * counts only the concept relations the map draws', () => {
     const { all, types } = countRelations(graph.links);
-    expect(all).toBe(7);
+    expect(all).toBe(3); // USES, INTEGRATES_WITH, APPLIED_TO: not the mentions or the edges about you
     expect(types.map((t) => t.relationship)).toEqual([
       'APPLIED_TO',
       'INTEGRATES_WITH',
@@ -177,24 +177,23 @@ describe('helpers', () => {
     expect(relationLabel('CONTRASTS_WITH')).toBe('Contrasts with');
   });
 
-  it('relationColor is stable, themed, and fixed for structural relations', () => {
-    expect(relationColor('USES', true)).toBe(relationColor('USES', true));
-    expect(relationColor('USES', true)).not.toBe(relationColor('USES', false));
-    expect(relationColor('MENTIONS', false)).toBe('#a1a1aa');
+  it('relationColor is stable and fixed for structural relations', () => {
+    expect(relationColor('USES')).toBe(relationColor('USES'));
+    expect(relationColor('MENTIONS')).toBe('#a1a1aa');
   });
 
   it('relationColor uses only green, red and white: agreement, opposition, everything else', () => {
-    const green = relationColor('SUPPORTS', false);
-    const red = relationColor('CONTRADICTS', false);
-    const white = relationColor('IS_A', false);
+    const green = relationColor('SUPPORTS');
+    const red = relationColor('CONTRADICTS');
+    const white = relationColor('IS_A');
     expect(new Set([green, red, white]).size).toBe(3);
-    expect(relationColor('CONTRASTS_WITH', false)).toBe(red);
-    expect(relationColor('DISAGREES_WITH', false)).toBe(red);
-    expect(relationColor('DISLIKES', false)).toBe(red);
-    expect(relationColor('ENABLES', false)).toBe(green);
-    expect(relationColor('LIKES', false)).toBe(green);
+    expect(relationColor('CONTRASTS_WITH')).toBe(red);
+    expect(relationColor('DISAGREES_WITH')).toBe(red);
+    expect(relationColor('DISLIKES')).toBe(red);
+    expect(relationColor('ENABLES')).toBe(green);
+    expect(relationColor('LIKES')).toBe(green);
     for (const rel of ['USES', 'PROPOSED_BY', 'IS_A', 'PART_OF', 'CURIOUS_ABOUT', 'EXPLORED']) {
-      expect(relationColor(rel, false)).toBe(white);
+      expect(relationColor(rel)).toBe(white);
     }
   });
 

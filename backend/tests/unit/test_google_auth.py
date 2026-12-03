@@ -100,27 +100,31 @@ async def test_config_enabled(async_client: AsyncClient, google_enabled):
 # ---------------------------------------------------------------------------
 async def test_rejects_when_not_configured(monkeypatch):
     monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "")
+    service = AuthService(make_db())
     with pytest.raises(AppException) as exc:
-        await AuthService(make_db()).google_login("token")
+        await service.google_login("token")
     assert exc.value.status_code == 503
 
 
 async def test_rejects_invalid_token(monkeypatch, google_enabled):
     stub_verify(monkeypatch, error=ValueError("bad signature"))
+    service = AuthService(make_db())
     with pytest.raises(AuthenticationError):
-        await AuthService(make_db()).google_login("token")
+        await service.google_login("token")
 
 
 async def test_rejects_wrong_issuer(monkeypatch, google_enabled):
     stub_verify(monkeypatch, make_claims(iss="https://evil.example.com"))
+    service = AuthService(make_db())
     with pytest.raises(AuthenticationError):
-        await AuthService(make_db()).google_login("token")
+        await service.google_login("token")
 
 
 async def test_rejects_unverified_email(monkeypatch, google_enabled):
     stub_verify(monkeypatch, make_claims(email_verified=False))
+    service = AuthService(make_db())
     with pytest.raises(AuthenticationError):
-        await AuthService(make_db()).google_login("token")
+        await service.google_login("token")
 
 
 async def test_endpoint_returns_401_for_invalid_token(
@@ -190,16 +194,17 @@ async def test_rejects_inactive_user(monkeypatch, google_enabled):
     stub_verify(monkeypatch, make_claims())
     user = User(id=uuid.uuid4(), email="ada@example.com", name="Ada", is_active=False)
     account = OAuthAccount(user_id=user.id, provider="google", provider_account_id="google-sub-123")
-    db = make_db(account, get_result=user)
+    service = AuthService(make_db(account, get_result=user))
 
     with pytest.raises(AuthenticationError):
-        await AuthService(db).google_login("token")
+        await service.google_login("token")
 
 
 async def test_passwordless_user_cannot_password_login():
     user = User(
         id=uuid.uuid4(), email="ada@example.com", name="Ada", password_hash=None, is_active=True
     )
-    db = make_db(user)
+    service = AuthService(make_db(user))
+    request = LoginRequest(email="ada@example.com", password="whatever123")
     with pytest.raises(AuthenticationError):
-        await AuthService(db).login(LoginRequest(email="ada@example.com", password="whatever123"))
+        await service.login(request)

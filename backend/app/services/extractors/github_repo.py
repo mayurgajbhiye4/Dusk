@@ -260,7 +260,12 @@ class GitHubRepoExtractor:
             ]
 
             if subpath:
-                candidates = [c for c in candidates if c.get("path", "").startswith(subpath)]
+                clean_sub = subpath.rstrip("/")
+                candidates = [
+                    c
+                    for c in candidates
+                    if (p := c.get("path", "")) == clean_sub or p.startswith(f"{clean_sub}/")
+                ]
 
             candidates = candidates[:MAX_FILES]
 

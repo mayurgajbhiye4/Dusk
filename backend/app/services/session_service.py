@@ -1,13 +1,17 @@
 """Session service."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
+from typing import Literal
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models.research_session import ResearchSession, SessionMode
+from app.db.models.research_session import ResearchSession, SessionMode, SessionStatus
 from app.schemas.sessions import SessionCreate, SessionUpdate
+
+SessionStatusFilter = Literal["all", "active", "archived"]
+SessionSortKey = Literal["last_activity", "newest", "most_sources", "title"]
 
 
 def _source_count():
@@ -31,20 +35,44 @@ def _with_count(row) -> ResearchSession:
 
 
 async def get_user_sessions(
-    db: AsyncSession, user_id: uuid.UUID, skip: int = 0, limit: int = 20
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    skip: int = 0,
+    limit: int = 20,
+    status: SessionStatusFilter | None = None,
+    sort: SessionSortKey = "last_activity",
+    pinned: bool | None = None,
 ) -> list[ResearchSession]:
-    """One page of the user's sessions, most recently active first, each with its source count."""
-    stmt = (
-        select(ResearchSession, _source_count())
-        .where(ResearchSession.user_id == user_id)
-        .order_by(
+    """One page of the user's sessions, filtered and stably ordered, each with its source count."""
+    source_count = _source_count()
+    stmt = select(ResearchSession, source_count).where(ResearchSession.user_id == user_id)
+
+    if status == "active":
+        stmt = stmt.where(ResearchSession.status != SessionStatus.archived)
+    elif status == "archived":
+        stmt = stmt.where(ResearchSession.status == SessionStatus.archived)
+
+    if pinned is not None:
+        stmt = stmt.where(ResearchSession.is_pinned.is_(pinned))
+
+    if sort == "newest":
+        order_by = (ResearchSession.created_at.desc(), ResearchSession.id.desc())
+    elif sort == "most_sources":
+        order_by = (
+            source_count.desc(),
+            ResearchSession.last_activity_at.desc(),
+            ResearchSession.id.desc(),
+        )
+    elif sort == "title":
+        order_by = (func.lower(ResearchSession.title).asc(), ResearchSession.id.asc())
+    else:
+        order_by = (
             ResearchSession.last_activity_at.desc(),
             ResearchSession.created_at.desc(),
             ResearchSession.id.desc(),
         )
-        .offset(skip)
-        .limit(limit)
-    )
+
+    stmt = stmt.order_by(*order_by).offset(skip).limit(limit)
     result = await db.execute(stmt)
     return [_with_count(row) for row in result.all()]
 
@@ -61,27 +89,41 @@ async def get_session(
 
 async def create_session(
     db: AsyncSession, session_in: SessionCreate, user_id: uuid.UUID
-) -> ResearchSession:
+) -> ResearchSession | None:
+    """Create a session with its starting sources. None if any source isn't the user's.
+
+    Ownership is checked before anything is written, so a rejected request leaves no session behind.
+    """
+    from app.db.models.session_source import SessionSource
+    from app.db.models.source import Source
+
+    source_ids = list(dict.fromkeys(session_in.source_ids or []))
+    if source_ids:
+        owned = (
+            await db.execute(
+                select(func.count())
+                .select_from(Source)
+                .where(Source.id.in_(source_ids), Source.user_id == user_id)
+            )
+        ).scalar_one()
+        if owned != len(source_ids):
+            return None
+
     session = ResearchSession(
         user_id=user_id,
         title=session_in.title or "New Session",
         mode=SessionMode.research,
         source_policy=session_in.source_policy,
-        last_activity_at=datetime.utcnow(),
+        last_activity_at=datetime.now(UTC),
     )
     db.add(session)
+    await db.flush()
+    for sid in source_ids:
+        db.add(SessionSource(session_id=session.id, source_id=sid))
     await db.commit()
     await db.refresh(session)
 
-    if session_in.source_ids:
-        from app.db.models.session_source import SessionSource
-
-        for sid in session_in.source_ids:
-            session_source = SessionSource(session_id=session.id, source_id=sid)
-            db.add(session_source)
-        await db.commit()
-
-    session.source_count = len(set(session_in.source_ids or []))
+    session.source_count = len(source_ids)
     return session
 
 
@@ -99,7 +141,18 @@ async def update_session(
         session.status = session_in.status
     if session_in.source_policy is not None:
         session.source_policy = session_in.source_policy
-    session.last_activity_at = datetime.utcnow()
+    if session_in.is_pinned is not None:
+        session.is_pinned = session_in.is_pinned
+    if any(
+        v is not None
+        for v in (
+            session_in.title,
+            session_in.session_summary,
+            session_in.status,
+            session_in.source_policy,
+        )
+    ):
+        session.last_activity_at = datetime.now(UTC)
     count = session.source_count
     await db.commit()
     await db.refresh(session)
@@ -165,10 +218,21 @@ async def _owns_session(db: AsyncSession, session_id: uuid.UUID, user_id: uuid.U
 async def add_source_to_session(
     db: AsyncSession, session_id: uuid.UUID, source_id: uuid.UUID, user_id: uuid.UUID
 ) -> bool:
+    """Link one of the user's sources to one of their sessions; adding it twice is a no-op.
+
+    False if either isn't the user's: a session may only read sources its owner owns.
+    """
     session = await get_session(db, session_id=session_id, user_id=user_id)
     if not session:
         return False
     from app.db.models.session_source import SessionSource
+    from app.db.models.source import Source
+
+    owns_source = (
+        await db.execute(select(Source.id).where(Source.id == source_id, Source.user_id == user_id))
+    ).scalar_one_or_none()
+    if owns_source is None:
+        return False
 
     stmt = select(SessionSource).where(
         SessionSource.session_id == session_id, SessionSource.source_id == source_id
@@ -269,109 +333,57 @@ def clean_fallback_title(prompt: str, source_titles: list[str] | None = None) ->
     return capitalized or "Research Session"
 
 
-async def generate_session_title_and_summary(
-    user_query: str,
-    assistant_response: str = "",
-    source_titles: list[str] | None = None,
-) -> dict[str, str]:
-    """Generate a brief 3-6 word summary title and 1-2 sentence summary for a chat session."""
-    import json
-    import logging
-
-    from langchain_core.messages import HumanMessage
-    from langchain_google_genai import ChatGoogleGenerativeAI
-
-    from app.core.config import settings
-
-    logger = logging.getLogger(__name__)
-
-    try:
-        llm = ChatGoogleGenerativeAI(
-            model=settings.LLM_MODEL,
-            google_api_key=settings.GEMINI_API_KEY,
-            temperature=0.2,
-        )
-        sources_str = ", ".join(source_titles) if source_titles else "None"
-        prompt = f"""You are an expert at creating concise, insightful titles and summaries for research chat sessions.
-Given the information below:
-USER QUERY: {user_query[:500]}
-ASSISTANT ANSWER SNIPPET: {assistant_response[:600]}
-ATTACHED SOURCES: {sources_str}
-
-Please generate a JSON object with:
-1. "title": A brief, specific title (3 to 6 words maximum, strictly under 40 characters). It must capture the core topic/subject of the chat, NOT generic phrases like 'Video Summary', 'Chat Session', 'Research Request', or raw user commands. Do NOT use quotes inside the title.
-2. "summary": A crisp, professional 1-2 sentence summary explaining what was discussed, analyzed, or concluded in this session.
-
-Return ONLY a valid JSON object matching: {{"title": "...", "summary": "..."}}
-"""
-        res = await llm.ainvoke([HumanMessage(content=prompt)])
-        content = res.content
-        raw_text = ""
-        if isinstance(content, str):
-            raw_text = content
-        elif isinstance(content, list):
-            for p in content:
-                if isinstance(p, dict) and p.get("text"):
-                    raw_text += p["text"]
-                elif isinstance(p, str):
-                    raw_text += p
-
-        clean_json_str = raw_text.strip()
-        if "```json" in clean_json_str:
-            clean_json_str = clean_json_str.split("```json")[1].split("```")[0].strip()
-        elif "```" in clean_json_str:
-            clean_json_str = clean_json_str.split("```")[1].split("```")[0].strip()
-
-        data = json.loads(clean_json_str)
-        title = data.get("title", "").strip().strip('"').strip("'")
-        summary = data.get("summary", "").strip()
-        if title:
-            if len(title) > 42:
-                title = title[:42].rsplit(" ", 1)[0].strip()
-            return {"title": title, "summary": summary}
-    except Exception as e:
-        logger.warning(f"LLM title/summary generation failed: {e}")
-
-    fallback_title = clean_fallback_title(user_query, source_titles)
-    fallback_summary = f"Discussion and analysis focused on {fallback_title.lower()}."
-    return {"title": fallback_title, "summary": fallback_summary}
+def is_default_session_title(title: str | None, user_query: str = "") -> bool:
+    """True when the session still has a placeholder or truncated title that should be replaced."""
+    if not title or title in ("New Session", "Research Session", "Untitled Session"):
+        return True
+    if user_query and len(title) == min(len(user_query), 45) and user_query.startswith(title):
+        return True
+    if len(title) > 45 or title.endswith("..."):
+        return True
+    return title.lower().startswith(
+        ("summarize this", "extract key insights", "synthesize methodology")
+    )
 
 
-async def update_session_summary_and_title(
+async def session_needs_title(
+    db: AsyncSession, session_id: uuid.UUID, user_query: str = ""
+) -> bool:
+    """Check whether this session still needs a generated title (no LLM call)."""
+    stmt = select(ResearchSession.title).where(ResearchSession.id == session_id)
+    res = await db.execute(stmt)
+    row = res.first()
+    if row is None:
+        return False
+    return is_default_session_title(row[0], user_query)
+
+
+async def update_session_title(
     db: AsyncSession,
     session_id: uuid.UUID,
     user_query: str,
-    assistant_response: str = "",
+    generated_title: str | None = None,
     source_titles: list[str] | None = None,
-) -> dict[str, str] | None:
-    """Generate and persist brief title and summary for a session."""
+) -> str | None:
+    """Persist an inline-generated title (or heuristic fallback) without a separate LLM call."""
     stmt = select(ResearchSession).where(ResearchSession.id == session_id)
     res = await db.execute(stmt)
     session = res.scalars().first()
     if not session:
         return None
 
-    is_default_title = (
-        not session.title
-        or session.title in ("New Session", "Research Session", "Untitled Session")
-        or session.title == user_query[:45]
-        or len(session.title) > 45
-        or session.title.lower().startswith("summarize this")
-        or session.title.lower().startswith("extract key insights")
-        or session.title.lower().startswith("synthesize methodology")
-        or session.title.endswith("...")
-        or not session.session_summary
-    )
+    if not is_default_session_title(session.title, user_query):
+        return session.title
 
-    if not is_default_title and session.session_summary:
-        return {"title": session.title, "summary": session.session_summary}
+    title = (generated_title or "").strip().strip('"').strip("'")
+    if title:
+        if len(title) > 42:
+            title = title[:42].rsplit(" ", 1)[0].strip()
+    else:
+        title = clean_fallback_title(user_query, source_titles)
 
-    info = await generate_session_title_and_summary(user_query, assistant_response, source_titles)
-    if info.get("title"):
-        session.title = info["title"]
-    if info.get("summary"):
-        session.session_summary = info["summary"]
-
-    await db.commit()
-    await db.refresh(session)
-    return info
+    if title:
+        session.title = title
+        await db.commit()
+        await db.refresh(session)
+    return session.title
