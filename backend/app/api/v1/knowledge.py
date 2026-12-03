@@ -4,7 +4,7 @@ import asyncio
 import logging
 from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,9 @@ from app.core.rate_limit import (
 from app.db.models.source import Source, SourceStatus
 from app.db.models.user import User
 from app.graph.engine import graph_engine
+from app.graph.mindmap import build_mindmap_prompt, build_mindmaps_from_graph
 from app.memory.store import UserMemoryStore, invalidate_prompts_cache
+from app.schemas.pagination import PageLimit, PageSkip
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +64,63 @@ class GraphSummaryItem(BaseModel):
     created_at: str | None = None
 
 
+class MindMapNodeResponse(BaseModel):
+    id: str
+    label: str
+    kind: Literal["root", "concept", "source"]
+    edge_label: str | None = None
+    tone: Literal["agree", "oppose", "neutral"] | None = None
+    entity_id: str | None = None
+    entity_type: str | None = None
+    source_id: str | None = None
+    description: str | None = None
+    sample_prompt: str = ""
+    children: list["MindMapNodeResponse"] = Field(default_factory=list)
+
+
+MindMapNodeResponse.model_rebuild()
+
+
+class MindMapItemResponse(BaseModel):
+    id: str
+    title: str
+    relation_label: str
+    relationship: str
+    tone: Literal["agree", "oppose", "neutral"]
+    description: str | None = None
+    source_label: str
+    target_label: str
+    source_ids: list[str] = Field(default_factory=list)
+    concept_count: int = 0
+    root: MindMapNodeResponse
+
+
+class MindMapsResponse(BaseModel):
+    mindmaps: list[MindMapItemResponse] = Field(default_factory=list)
+    total: int = 0
+
+
+class MindMapExploreRequest(BaseModel):
+    entity_id: str = Field(min_length=1, max_length=512)
+    entity_label: str = Field(min_length=1, max_length=512)
+    root_label: str | None = Field(default=None, max_length=512)
+    entity_type: str = Field(default="Concept", max_length=40)
+    mindmap_id: str | None = Field(default=None, max_length=512)
+
+
+class MindMapExploreResponse(BaseModel):
+    prompt: str
+    recorded: bool = False
+
+
 @router.post("/memory/interact", dependencies=[Depends(rate_limit_knowledge_interact)])
 async def record_interaction(
     req: MemoryInteractionRequest, current_user: User = Depends(get_current_user)
 ):
     """Record a user memory interaction (like, dislike, explore, curious_about)."""
     store = UserMemoryStore(str(current_user.id))
-    store.record_interaction(
+    await asyncio.to_thread(
+        store.record_interaction,
         action=req.action,
         target_node_id=req.target_node_id,
         target_label=req.target_label,
@@ -98,8 +150,8 @@ async def get_curiosity(refresh: bool = False, current_user: User = Depends(get_
 )
 async def list_graphs(
     current_user: User = Depends(get_current_user),
-    skip: int = 0,
-    limit: int = 20,
+    skip: PageSkip = 0,
+    limit: PageLimit = 20,
 ):
     """List all available knowledge graphs (universal, mindmap, and per-document subgraphs) for graph browser."""
     return await asyncio.to_thread(
@@ -194,3 +246,66 @@ async def reextract_graph(
         background_tasks.add_task(_reextract_sources, user_id, sources)
         return ReextractResponse(queued=len(sources))
     return ReextractResponse(queued=0)
+
+
+@router.get(
+    "/mindmaps",
+    response_model=MindMapsResponse,
+    dependencies=[Depends(rate_limit_knowledge_graphs)],
+)
+async def get_mindmaps(
+    graph_id: str = "universal",
+    source_ids: list[str] | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+):
+    """Build expandable hierarchical Mind Maps from the user's knowledge graph."""
+    graph_data = await asyncio.to_thread(
+        graph_engine.get_graph_by_id, str(current_user.id), graph_id
+    )
+    scoped_ids: set[str] | None = None
+    if source_ids:
+        flat: set[str] = set()
+        for raw in source_ids:
+            for part in raw.split(","):
+                cleaned = part.strip()
+                if cleaned:
+                    flat.add(cleaned)
+        if flat:
+            scoped_ids = flat
+
+    items = build_mindmaps_from_graph(
+        graph_data.get("nodes", []),
+        graph_data.get("edges", []),
+        source_ids=scoped_ids,
+    )
+    return MindMapsResponse(
+        mindmaps=[MindMapItemResponse.model_validate(item) for item in items],
+        total=len(items),
+    )
+
+
+@router.post(
+    "/mindmaps/explore",
+    response_model=MindMapExploreResponse,
+    dependencies=[Depends(rate_limit_knowledge_interact)],
+)
+async def explore_mindmap_entity(
+    req: MindMapExploreRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Record a mind-map entity exploration and return its contextual discussion prompt."""
+    prompt = build_mindmap_prompt(req.entity_label, req.root_label)
+    recorded = False
+    try:
+        store = UserMemoryStore(str(current_user.id))
+        await asyncio.to_thread(
+            store.record_interaction,
+            action="EXPLORED",
+            target_node_id=req.entity_id,
+            target_label=req.entity_label,
+            target_type=req.entity_type,
+        )
+        recorded = True
+    except Exception as exc:
+        logger.debug("Mind map exploration tracking skipped: %s", exc)
+    return MindMapExploreResponse(prompt=prompt, recorded=recorded)

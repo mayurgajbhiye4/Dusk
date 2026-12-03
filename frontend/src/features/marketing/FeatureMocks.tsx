@@ -1,5 +1,4 @@
-import { CircleCheck, MessageSquare, Network, Plus, Search } from '@/components/icons';
-import { useTheme } from '@/features/theme';
+import { CircleCheck, Network, Plus } from '@/components/icons';
 import { KIND_ICON } from '@/features/workspace/canvas/addSourceOptions';
 import { kindColor, type SourceKind } from '@/features/workspace/sourceMeta';
 import { introDelay, staggerDelay } from '@/lib/motion';
@@ -8,9 +7,8 @@ import { cn } from '@/lib/utils';
 // Pictures of the app for the visitor page's feature blocks. They copy the workspace's own markup and tokens but
 // are not interactive: FeatureBlock hides them from screen readers and labels the figure instead.
 
-function KindBadge({ kind, size = 28 }: { kind: SourceKind; size?: number }) {
-  const { theme } = useTheme();
-  const color = kindColor(kind, theme === 'light');
+function KindBadge({ kind, size = 28 }: Readonly<{ kind: SourceKind; size?: number }>) {
+  const color = kindColor(kind);
   const KindIcon = KIND_ICON[kind];
   return (
     <span
@@ -32,14 +30,14 @@ const LIBRARY: Array<{ kind: SourceKind; title: string; origin: string; status: 
   { kind: 'notes', title: 'attention_notes.md', origin: 'Your notes', status: 'indexed', detail: '6 passages' },
 ];
 
-function StatusChip({ status, detail }: { status: Status; detail?: string }) {
+function StatusChip({ status, detail }: Readonly<{ status: Status; detail?: string }>) {
   if (status === 'processing') {
     return (
       <span className="flex shrink-0 items-center gap-2 text-[12px] text-[var(--ws-accent-ink)]">
         <span className="relative h-1 w-14 overflow-hidden rounded-full bg-[var(--ws-accent-wash)]">
           <span className="mk-indeterminate absolute inset-y-0 left-0 w-1/2 rounded-full bg-[var(--ws-accent)]" />
         </span>
-        Reading
+        <span>Reading</span>
       </span>
     );
   }
@@ -114,7 +112,7 @@ const pillWidth = (label: string) => label.length * 7.6 + 44;
 export function MapMock() {
   return (
     <div className="flex justify-center overflow-hidden">
-      <svg viewBox="0 0 780 300" className="w-full min-w-[620px] max-w-[900px] font-ui">
+      <svg viewBox="0 0 780 300" className="w-full min-w-[620px] max-w-[900px] font-ui" aria-hidden="true">
         {EDGES.map(([a, b], i) => {
           const from = NODES[a];
           const to = NODES[b];
@@ -181,7 +179,7 @@ export function AnswerMock() {
       </p>
       <div className="ui-reveal-fade flex items-center gap-2 px-1 text-[12.5px] text-[var(--ws-ink-faint)]" style={introDelay(320)}>
         <Network size={13} />
-        Research path: searched your library, 4 passages kept, no web needed
+        Research path: searched your library, 4 passages kept
       </div>
       <div className="relative rounded-4xl border border-[var(--ws-line)] bg-[var(--ws-card)] px-4 py-3 sm:px-5 sm:py-4">
         <p className="ui-reveal-fade font-reading text-[15.5px] leading-relaxed text-[var(--ws-ink)] sm:text-[17px]" style={introDelay(420)}>
@@ -208,7 +206,7 @@ export function AnswerMock() {
   );
 }
 
-function Cite({ n, active }: { n: number; active?: boolean }) {
+function Cite({ n, active }: Readonly<{ n: number; active?: boolean }>) {
   return (
     <span
       className={cn(
@@ -218,67 +216,5 @@ function Cite({ n, active }: { n: number; active?: boolean }) {
     >
       {n}
     </span>
-  );
-}
-
-const PALETTE_ROWS: Array<{ title: string; when: string; kind: SourceKind; sources: number }> = [
-  { title: 'Why attention gets expensive on long inputs', when: '2h ago', kind: 'pdf', sources: 5 },
-  { title: 'nanoGPT training loop, step by step', when: 'Yesterday', kind: 'github', sources: 1 },
-  { title: 'FlashAttention vs. standard attention', when: '3d ago', kind: 'web', sources: 2 },
-  { title: 'Positional encodings, compared', when: 'Last week', kind: 'youtube', sources: 3 },
-];
-
-/** The ⌘K sessions palette, as LandingPage draws it, mid-search. */
-export function PaletteMock() {
-  const { theme } = useTheme();
-  const isLight = theme === 'light';
-  return (
-    <div className="mx-auto flex max-w-[640px] flex-col overflow-hidden rounded-4xl border border-[var(--ws-line)] bg-[var(--mk-face)] text-[var(--ws-ink)]">
-      <div className="flex h-14 items-center gap-2.5 border-b border-[var(--ws-line)] px-4">
-        <Search size={17} className="shrink-0 text-[var(--ws-ink-faint)]" />
-        <span className="text-[15px]">attention</span>
-        <span className="mk-caret -ml-2 h-4 w-px bg-[var(--ws-accent)]" />
-        <kbd className="ml-auto rounded-lg border border-[var(--ws-line)] px-1.5 font-mono text-[11px] text-[var(--ws-ink-faint)]">⌘K</kbd>
-      </div>
-      <ul className="flex flex-col gap-0.5 p-2">
-        {PALETTE_ROWS.map((row, i) => {
-          const KindIcon = KIND_ICON[row.kind];
-          const selected = i === 0;
-          return (
-            <li
-              key={row.title}
-              className={cn('ui-reveal-up flex items-center gap-3 rounded-xl px-3 py-2.5', selected && 'bg-[var(--ws-card-hover)]')}
-              style={staggerDelay(i, 300)}
-            >
-              <span
-                className={cn(
-                  'grid h-8 w-8 shrink-0 place-items-center rounded-lg',
-                  selected ? 'bg-[var(--ws-accent-wash)] text-[var(--ws-accent-ink)] ring-1 ring-[var(--ws-accent)]/30' : 'bg-[var(--ws-canvas)] text-[var(--ws-ink-faint)] ring-1 ring-[var(--ws-line)]'
-                )}
-              >
-                <MessageSquare size={14} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[14px] font-medium">{row.title}</span>
-                <span className="flex items-center gap-2 text-[12px] text-[var(--ws-ink-faint)]">
-                  {row.when}
-                  <span className="flex items-center gap-1">
-                    <KindIcon size={12} style={{ color: kindColor(row.kind, isLight) }} />
-                    {row.sources === 1 ? '1 source' : `${row.sources} sources`}
-                  </span>
-                </span>
-              </span>
-              {selected && <kbd className="hidden shrink-0 rounded-lg border border-[var(--ws-line)] px-1.5 font-mono text-[11px] text-[var(--ws-ink-faint)] sm:inline">↵</kbd>}
-            </li>
-          );
-        })}
-      </ul>
-      <div className="flex h-11 items-center justify-end border-t border-[var(--ws-line)] px-4 text-[12px] font-medium text-[var(--ws-ink-soft)]">
-        <span className="flex items-center gap-1.5">
-          <Plus size={14} />
-          New research
-        </span>
-      </div>
-    </div>
   );
 }

@@ -14,7 +14,7 @@ export const PIPELINE_STAGES: PipelineStage[] = [
   { icon: Layers, title: 'Chunk & embed', body: 'Text is split into passages and embedded for search.', tech: 'pgvector' },
   { icon: Network, title: 'Knowledge graph', body: 'Concepts and how they relate, linked to their sources.', tech: 'Neo4j' },
   { icon: Search, title: 'Hybrid retrieval', body: 'Meaning, keywords and the graph, filtered for relevance.', tech: 'Semantic + keyword + graph' },
-  { icon: Brain, title: 'Corrective agent', body: 'Grades the evidence, rewrites the query or goes to the web.', tech: 'LangGraph' },
+  { icon: Brain, title: 'Corrective agent', body: 'Grades the evidence, sets aside off-topic sources and rewrites queries.', tech: 'LangGraph' },
   { icon: MessageSquare, title: 'Cited answer', body: 'Streams in, each claim tied to a passage you can open.', tech: 'Server-sent events' },
 ];
 

@@ -3,8 +3,8 @@
 ## Prerequisites
 - **Python** 3.12+ and **Node.js** 20+ (the Docker images use the same versions)
 - **Docker** with Compose, for PostgreSQL 16 + pgvector and Neo4j 5 (or your own instances)
-- A **Google AI Studio** key (`GEMINI_API_KEY`) for the chat model and embeddings. Without it, sources can't be ingested.
-- Optional: a **Tavily** key for web search, a **GitHub** token for repository ingestion
+- A **Google AI Studio** key (`GEMINI_API_KEY`) for the chat model, embeddings, graph extraction, and RAGAS evaluation. Without it, sources cannot be indexed.
+- Optional: a **GitHub** token for repository ingestion, and a **Google OAuth** Web Client ID for Google sign-in.
 
 ---
 
@@ -17,15 +17,18 @@ cp backend/.env.example backend/.env
 
 | Variable | Needed for |
 | --- | --- |
-| `SECRET_KEY` | JWT signing; any random 32+ character string |
-| `DATABASE_URL`, `DATABASE_URL_SYNC` | App (asyncpg) and Alembic (sync) connections to PostgreSQL |
-| `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Knowledge graph. If Neo4j is down the app still starts and graph features return nothing; it reconnects on its own, trying at most every 30 seconds |
-| `GEMINI_API_KEY` | Chat model (`LLM_MODEL`) and embeddings (`EMBEDDING_MODEL`) |
-| `TAVILY_API_KEY` | Web search; empty disables the web |
-| `GITHUB_TOKEN` | Optional; raises the GitHub API limit for repository sources |
-| `GOOGLE_CLIENT_ID` | Optional; "Sign in with Google" (the button is hidden when empty) |
+| `SECRET_KEY` | JWT signing (`HS256`); any random 32+ character string |
+| `APP_ENV`, `DEBUG` | Environment name (`development`) and Swagger/ReDoc docs toggle (`/docs`, `/redoc` enabled when `DEBUG=true`) |
+| `DATABASE_URL`, `DATABASE_URL_SYNC` | App (`asyncpg`) and Alembic (sync) connections to PostgreSQL |
+| `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` | Knowledge graph and user memory. If Neo4j is down the app still starts, graph/search graph features degrade gracefully, and it reconnects automatically (trying at most every 30 seconds) |
+| `GEMINI_API_KEY` | Chat/grader model (`LLM_MODEL`) and 768-dim embeddings (`EMBEDDING_MODEL`) |
+| `GITHUB_TOKEN` | Optional; raises the GitHub API limit from 60 to 5,000 req/hr for repository sources |
+| `GOOGLE_CLIENT_ID` | Optional; "Sign in with Google" (hidden in the UI when empty) |
+| `CORS_ORIGINS` | Comma-separated allowed browser origins (default `http://localhost:5173,http://localhost:3000`) |
+| `HF_HUB_OFFLINE` | Load the local Hugging Face reranker cache only (`false` on first run, `true` afterward) |
+| `HF_TOKEN` | Optional; free Hugging Face read token for higher Hub rate limits and removing unauthenticated warnings |
 
-Every other setting, including the RAG and chat tuning in [ai-workflows.md](ai-workflows.md#7-settings--cost) and the `RATE_LIMIT_*` values, has a default in `backend/app/core/config.py` and can be overridden in `.env`. Set `RATE_LIMIT_ENABLED=false` to turn rate limiting off locally. The `EVAL_*` settings (RAGAS judge model, online quality monitoring, alert floors) are described in [evaluation.md](evaluation.md).
+Every other setting—including RAG and chat tuning in [ai-workflows.md](ai-workflows.md#7-settings--cost), `RATE_LIMIT_*` / `PIPELINE_*_RPM` values (including `RATE_LIMIT_SEARCH`), and `MAX_UPLOAD_SIZE_MB`—has a default in `backend/app/core/config.py` and can be overridden in `backend/.env`. Set `RATE_LIMIT_ENABLED=false` to disable rate limiting locally. The `EVAL_*` settings (RAGAS judge model, online quality monitoring, alert floors) are documented in [evaluation.md](evaluation.md).
 
 ### Google Sign-In
 
@@ -33,33 +36,35 @@ Every other setting, including the RAG and chat tuning in [ai-workflows.md](ai-w
 2. **Google Auth Platform → Branding** (OAuth consent screen): set app name, support email, and developer contact. Audience: **External**; while in *Testing*, add your Google accounts under **Test users**.
 3. **Google Auth Platform → Clients → Create client**: type **Web application**.
    - Authorized JavaScript origins: `http://localhost:5173` and `http://localhost` (plus your production origin later).
-   - No redirect URI is needed (popup flow).
+   - No redirect URI is needed (popup ID-token flow).
 4. Copy the Client ID into `backend/.env` as `GOOGLE_CLIENT_ID=...`, then restart the backend.
 
-Flow: the frontend loads the Client ID from `GET /api/v1/auth/google/config`, Google Identity Services returns a signed ID token, and `POST /api/v1/auth/google` verifies it and issues the app's own JWT. Existing email/password accounts with the same verified email are linked automatically.
+Flow: the frontend fetches the Client ID from `GET /api/v1/auth/google/config`, Google Identity Services returns a signed ID token, and `POST /api/v1/auth/google` verifies it server-side and issues the app's own JWT. Existing email/password accounts with the same verified email are linked automatically.
 
 ---
 
 ## 2. Running Everything with Docker Compose
 
 ```bash
-docker compose up --build      # or: make up
+docker compose up --build      # or: make up (detached)
 ```
-This starts PostgreSQL + pgvector, Neo4j, the FastAPI backend (it runs `alembic upgrade head` first) and the Vite dev server, with both apps mounted for hot reload.
+This starts PostgreSQL 16 + pgvector (`airw-postgres`), Neo4j 5 (`airw-neo4j`), the FastAPI backend (`airw-backend`, running `alembic upgrade head` first), and the Vite dev server (`airw-frontend`), with both apps volume-mounted for hot reload.
 
 - Frontend: `http://localhost:5173`
 - Backend API: `http://localhost:8000/api/v1`, Swagger at `http://localhost:8000/docs`
 - Neo4j Browser: `http://localhost:7474` (user `neo4j`, password `airw_dev_password`)
 
-The backend image installs CPU-only PyTorch for the reranker, so the first build takes a few minutes. The reranker model is cached on the `hfcache` volume (`HF_HOME=/hf-cache`), so it survives rebuilds. The volume starts empty. If `HF_HUB_OFFLINE=true` is set in `backend/.env`, download the model into it once before you start the stack:
+The backend Dockerfile installs CPU-only PyTorch before `requirements.txt` for the cross-encoder reranker, so the first build takes a few minutes. The reranker model is cached on the `hfcache` volume (`HF_HOME=/hf-cache`) so it survives rebuilds. If `HF_HUB_OFFLINE=true` is set in `backend/.env`, populate the cache once before starting the stack:
 ```bash
 docker compose run --rm --no-deps -e HF_HUB_OFFLINE=0 backend \
   python -c "from sentence_transformers import CrossEncoder; CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')"
 ```
 
+Stop containers with `make down` and tail logs with `make logs`.
+
 ---
 
-## 3. Running the Apps on Your Machine
+## 3. Running the Apps Locally
 
 Start only the databases in Docker:
 ```bash
@@ -73,50 +78,51 @@ python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 alembic upgrade head
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --port 8000    # or from repo root: make backend-dev
 ```
-The first start downloads the cross-encoder reranker model (`cross-encoder/ms-marco-MiniLM-L-6-v2`, about 90 MB) from Hugging Face. After that, set `HF_HUB_OFFLINE=true` in `backend/.env` so startup loads the model from the local cache and never contacts the Hub. Turn it back off if you clear the cache or change the model. If the model can't load, or `sentence-transformers` isn't installed, the backend logs a `Reranking DISABLED` line and returns results in retrieval order.
+The first research query (or `/graph-test/retrieve` call) lazily downloads the cross-encoder reranker model (`cross-encoder/ms-marco-MiniLM-L-6-v2`, ~90 MB) from Hugging Face. Afterward, set `HF_HUB_OFFLINE=true` in `backend/.env` so it loads strictly from the local cache. Turn it back off if you clear the cache or change `RAG_RERANK_MODEL`. If the model cannot load or `sentence-transformers` is missing, the backend logs `Reranking DISABLED` and falls back to Stage-1 hybrid ordering.
 
 ### Frontend
 ```bash
 cd frontend
 npm install
-npm run dev
+npm run dev                      # or from repo root: make frontend-dev
 ```
-Vite proxies `/api` to `http://localhost:8000`. Set `VITE_PROXY_TARGET` to point it elsewhere.
+Vite proxies `/api` to `http://localhost:8000`. Set `VITE_PROXY_TARGET` to point it elsewhere (Docker Compose sets `http://backend:8000`).
 
-### Database migrations
+### Database Migrations
+The current Alembic head is `c1d7e4a9f2b6`. Note that `app.main` also calls `Base.metadata.create_all` during startup, while Alembic manages incremental schema changes:
 ```bash
 cd backend
-alembic upgrade head                               # apply
+alembic upgrade head                               # apply (or: make migrate)
 alembic revision --autogenerate -m "describe it"   # create (or: make migrate-create msg="...")
-alembic check                                      # fails if the models and the DB differ
+alembic check                                      # fails if ORM models and DB differ
 ```
-Review autogenerated migrations before applying them. Postgres enum types are not dropped automatically when a table goes away.
+Review autogenerated migrations before applying them. PostgreSQL enum types are not dropped automatically when a table is removed.
 
 ---
 
-## 4. Testing and Linting
+## 4. Testing, Linting & CI
 
-These are the same checks CI runs (`.github/workflows/`).
+These are the same checks run by GitHub Actions (`.github/workflows/backend-ci.yml` and `.github/workflows/frontend-ci.yml`).
 
 ### Backend
 ```bash
 cd backend
-python -m pytest tests/ -v --tb=short      # or from the repo root: make backend-test
-ruff check .
-ruff format --check .
+python -m pytest tests/ -v --tb=short      # or from repo root: make backend-test
+ruff check .                               # or: make backend-lint
+ruff format --check .                      # format with: make backend-format
 ```
-Tests are in `tests/unit` and `tests/api`. Model, web, graph and database calls are stubbed, so they pass without Postgres, Neo4j or API keys (`/health/ready` accepts either status). The Ruff and pytest settings are in the root `pyproject.toml`.
+Tests live in `backend/tests/unit/` and `backend/tests/api/`. Model, web, graph, and database calls are stubbed, so the test suite passes without Postgres, Neo4j, or live API keys (`/health/ready` accepts either status). Ruff and pytest configuration live in the root `pyproject.toml`.
 
 ### Frontend
 ```bash
 cd frontend
-npm run lint
-npm run typecheck
-npm test            # Vitest + Testing Library (jsdom)
-npm run build
+npm run lint        # ESLint with --max-warnings 0 (or: make frontend-lint)
+npm run typecheck   # tsc --noEmit
+npm test            # Vitest + Testing Library in jsdom (or: make frontend-test)
+npm run build       # tsc -b && vite build (or: make frontend-build)
 ```
-Tests sit next to the code in `__tests__/` folders, plus `frontend/tests/`.
+Tests sit beside the code in `__tests__/` directories (plus `frontend/tests/`).
 
-`make test` and `make lint` run both sides.
+Run both sides from the repo root with `make test` and `make lint` (install both with `make install`).

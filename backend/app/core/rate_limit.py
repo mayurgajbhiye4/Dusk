@@ -43,6 +43,7 @@ class SlidingWindowLimiter:
 
     def __init__(self) -> None:
         self._history: dict[str, list[float]] = {}
+        self._windows: dict[str, int] = {}
         self._lock = threading.Lock()
         self._last_cleanup = time.time()
         self._cleanup_interval = 60.0  # Run cleanup every 60 seconds
@@ -76,6 +77,7 @@ class SlidingWindowLimiter:
             if now - self._last_cleanup > self._cleanup_interval:
                 self._cleanup_locked(now)
 
+            self._windows[key] = max(self._windows.get(key, 0), window)
             timestamps = self._history.get(key, [])
             # Prune timestamps older than window cutoff
             timestamps = [t for t in timestamps if t > cutoff]
@@ -96,10 +98,11 @@ class SlidingWindowLimiter:
             return True, remaining, reset_time, 0
 
     def _cleanup_locked(self, now: float) -> None:
-        """Purge idle keys that have no timestamps within the last 300 seconds."""
-        stale_cutoff = now - 300.0
+        """Purge expired timestamps and idle keys, respecting each key's window duration."""
         keys_to_delete = []
         for k, ts_list in self._history.items():
+            retention = max(300.0, float(self._windows.get(k, 300)))
+            stale_cutoff = now - retention
             valid_ts = [t for t in ts_list if t > stale_cutoff]
             if not valid_ts:
                 keys_to_delete.append(k)
@@ -107,12 +110,14 @@ class SlidingWindowLimiter:
                 self._history[k] = valid_ts
         for k in keys_to_delete:
             self._history.pop(k, None)
+            self._windows.pop(k, None)
         self._last_cleanup = now
 
     def reset(self) -> None:
         """Reset all rate limit tracking history (primarily for tests)."""
         with self._lock:
             self._history.clear()
+            self._windows.clear()
             self._last_cleanup = time.time()
 
 
@@ -287,7 +292,7 @@ def enforce_pipeline_rate_limit(
     client_id = f"user:{identifier}" if identifier else "global"
     rate_key = f"{client_id}:{scope}"
 
-    allowed, remaining, reset_time, retry_after = limiter_backend.check_and_record(
+    allowed, _, reset_time, retry_after = limiter_backend.check_and_record(
         key=rate_key,
         limit=limit,
         window=window,
@@ -300,6 +305,7 @@ def enforce_pipeline_rate_limit(
             client=client_id,
             limit=limit,
             retry_after=retry_after,
+            description=description,
         )
         raise RateLimitError(
             message=f"Pipeline rate limit exceeded for '{scope}'. Allowed: {limit} calls per {window}s. Please retry in {retry_after} seconds.",
@@ -405,7 +411,7 @@ rate_limit_chat_stream = RateLimiter(
     requests=settings.RATE_LIMIT_CHAT_STREAM,
     window=60,
     scope="chat:stream",
-    description="Streaming LangGraph AI agent execution, Gemini LLM reasoning, RAG vector retrieval, and web search",
+    description="Streaming LangGraph AI agent execution, Gemini LLM reasoning, and RAG vector retrieval",
     category="chat",
 )
 
@@ -480,6 +486,14 @@ rate_limit_knowledge_reextract = RateLimiter(
     scope="knowledge:reextract",
     description="Re-runs Gemini relationship extraction over all of a user's sources to rebuild typed graph relations",
     category="knowledge",
+)
+
+rate_limit_search = RateLimiter(
+    requests=settings.RATE_LIMIT_SEARCH,
+    window=60,
+    scope="search",
+    description="Universal search over sessions, sources, and knowledge graph concepts and relations",
+    category="search",
 )
 
 # ── Test Graph & Lab Endpoints ──────────────────────────────────────────────

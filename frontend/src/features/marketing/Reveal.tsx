@@ -11,16 +11,16 @@ interface RevealProps {
 }
 
 /** Rises 32px and fades in the first time it enters the viewport; never replays. */
-export default function Reveal({ children, className, stagger, storyDelay }: RevealProps) {
+export default function Reveal({ children, className, stagger, storyDelay }: Readonly<RevealProps>) {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined');
-  const [onScreen, setOnScreen] = useState(false);
+  const [onScreen, setOnScreen] = useState(() => typeof IntersectionObserver === 'undefined');
   const [live, setLive] = useState(false);
   const hasStory = storyDelay !== undefined;
 
   useEffect(() => {
     const el = ref.current;
-    if (!el || (visible && !hasStory)) return;
+    if (!el || (visible && !hasStory) || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(
       (entries) => {
         const intersecting = entries.some((entry) => entry.isIntersecting);

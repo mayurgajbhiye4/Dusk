@@ -21,7 +21,7 @@ export default function RemoveSourcePopover({
   onOpenChange,
   onRemoved,
   children,
-}: {
+}: Readonly<{
   sessionId: string;
   sourceId: string;
   title: string;
@@ -29,7 +29,7 @@ export default function RemoveSourcePopover({
   onOpenChange: (open: boolean) => void;
   onRemoved: (sourceId: string) => void;
   children: ReactNode;
-}) {
+}>) {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +62,7 @@ export default function RemoveSourcePopover({
         align="center"
         sideOffset={10}
         collisionPadding={12}
-        className="font-ui w-[min(300px,calc(100vw-1.5rem))] rounded-4xl glass-strong p-5 text-left text-[var(--ws-ink)] dark:border-[var(--ws-line)] dark:text-[var(--ws-ink)] dark:shadow-[var(--ws-shadow)]"
+        className="font-ui w-[min(300px,calc(100vw-1.5rem))] rounded-4xl glass-strong p-5 text-left border-[var(--ws-line)] text-[var(--ws-ink)] shadow-[var(--ws-shadow)]"
       >
         <p className="text-[14px] font-semibold leading-snug [overflow-wrap:anywhere]">Remove “{title}” from this session?</p>
         <p className="mt-1.5 text-[12.5px] leading-snug text-[var(--ws-ink-soft)]">

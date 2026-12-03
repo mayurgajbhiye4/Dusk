@@ -1,10 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import type { ReactNode } from 'react';
-import { ThemeProvider } from '@/features/theme';
 import { useAddSource } from '../canvas/AddSource';
-
-const wrapper = ({ children }: { children: ReactNode }) => <ThemeProvider>{children}</ThemeProvider>;
 
 function dropOf(files: File[]): DataTransfer {
   return { files, getData: () => '' } as unknown as DataTransfer;
@@ -13,7 +9,7 @@ function dropOf(files: File[]): DataTransfer {
 describe('useAddSource files', () => {
   it('uploads PDF, Word, text and Markdown files, instead of reading them in the browser', () => {
     const ingest = vi.fn();
-    const { result } = renderHook(() => useAddSource(ingest), { wrapper });
+    const { result } = renderHook(() => useAddSource(ingest));
     const md = new File(['# Notes'], 'notes.md', { type: 'text/markdown' });
     const txt = new File(['plain'], 'notes.txt', { type: 'text/plain' });
     const pdf = new File(['%PDF-1.4'], 'paper.pdf', { type: 'application/pdf' });
@@ -31,7 +27,7 @@ describe('useAddSource files', () => {
 
   it('skips every other file type, including other text formats', () => {
     const ingest = vi.fn();
-    const { result } = renderHook(() => useAddSource(ingest), { wrapper });
+    const { result } = renderHook(() => useAddSource(ingest));
     const files = [
       new File(['x'], 'photo.png', { type: 'image/png' }),
       new File(['x'], 'old.doc', { type: 'application/msword' }),
@@ -46,7 +42,7 @@ describe('useAddSource files', () => {
 
   it('adds dragged links as web pages, but not dragged text', () => {
     const ingest = vi.fn();
-    const { result } = renderHook(() => useAddSource(ingest), { wrapper });
+    const { result } = renderHook(() => useAddSource(ingest));
     const textDrop = (text: string) => ({ files: [], getData: (t: string) => (t === 'text/plain' ? text : '') }) as unknown as DataTransfer;
 
     expect(result.current.dropSources(textDrop('https://docs.python.org/3/'))).toEqual({ added: 1, skipped: 0 });

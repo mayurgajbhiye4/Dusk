@@ -33,12 +33,13 @@ class AuthService:
 
     async def register(self, data: RegisterRequest) -> User:
         """Register a new user. Raises ConflictError if email already exists."""
-        existing = await self.db.execute(select(User).where(User.email == data.email))
+        email = data.email.strip().lower()
+        existing = await self.db.execute(select(User).where(func.lower(User.email) == email))
         if existing.scalar_one_or_none() is not None:
-            raise ConflictError(f"User with email '{data.email}' already exists")
+            raise ConflictError(f"User with email '{email}' already exists")
 
         user = User(
-            email=data.email,
+            email=email,
             password_hash=hash_password(data.password),
             name=data.name,
         )
@@ -51,7 +52,8 @@ class AuthService:
 
     async def login(self, data: LoginRequest) -> TokenResponse:
         """Authenticate a user and return a JWT token."""
-        result = await self.db.execute(select(User).where(User.email == data.email))
+        email = data.email.strip().lower()
+        result = await self.db.execute(select(User).where(func.lower(User.email) == email))
         user = result.scalar_one_or_none()
 
         # Google-only accounts have no password hash and cannot use password login

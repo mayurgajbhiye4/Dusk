@@ -9,6 +9,7 @@ export const SessionSchema = z.object({
   status: z.enum(['draft', 'active', 'archived']),
   source_policy: z.enum(['source_first', 'source_only', 'web_only', 'mixed']),
   session_summary: z.string().nullable().optional(),
+  is_pinned: z.boolean().optional(),
   last_activity_at: z.string(),
   created_at: z.string(),
   updated_at: z.string(),
@@ -24,13 +25,22 @@ export const SessionCreateSchema = z.object({
 });
 export type SessionCreateData = z.infer<typeof SessionCreateSchema>;
 
+export type SessionStatusFilter = 'all' | 'active' | 'archived';
+export type SessionSortKey = 'last_activity' | 'newest' | 'most_sources' | 'title';
+
 export const sessionsApi = {
   createSession: async (data: SessionCreateData) => {
     const res = await apiClient.post('/sessions/', data);
     return res.data as Session;
   },
 
-  listSessions: async (params?: { skip?: number; limit?: number }) => {
+  listSessions: async (params?: {
+    skip?: number;
+    limit?: number;
+    status?: SessionStatusFilter;
+    sort?: SessionSortKey;
+    pinned?: boolean;
+  }) => {
     const res = await apiClient.get('/sessions/', { params });
     return res.data as Session[];
   },
@@ -44,7 +54,10 @@ export const sessionsApi = {
     await apiClient.delete(`/sessions/${sessionId}`);
   },
 
-  updateSession: async (sessionId: string, data: { title?: string; session_summary?: string; status?: string }) => {
+  updateSession: async (
+    sessionId: string,
+    data: { title?: string; session_summary?: string; status?: string; is_pinned?: boolean }
+  ) => {
     const res = await apiClient.patch(`/sessions/${sessionId}`, data);
     return res.data as Session;
   },
@@ -70,6 +83,11 @@ export const sessionsApi = {
   uploadSource: async (sessionId: string, file: File) => {
     const res = await apiClient.post(`/sessions/${sessionId}/sources/upload`, ...uploadRequest(file));
     return res.data as Source;
+  },
+
+  /** Adds a source already in the user's library to the session; adding one that's there already is a no-op. */
+  addLibrarySource: async (sessionId: string, sourceId: string) => {
+    await apiClient.put(`/sessions/${sessionId}/sources/${sourceId}`);
   },
 
   detachSource: async (sessionId: string, sourceId: string) => {

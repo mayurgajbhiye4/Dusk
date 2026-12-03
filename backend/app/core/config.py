@@ -31,14 +31,21 @@ class Settings(BaseSettings):
     # ── AI / LLM ─────────────────────────────────────────────────────────
     GEMINI_API_KEY: str = ""
     LLM_MODEL: str = "gemini-2.0-flash"
+    # Faster/cheaper model for auxiliary tasks (evidence grading, graph extraction, curiosity prompts); empty falls back to LLM_MODEL
+    LLM_FAST_MODEL: str = ""
+    # Minimize/disable thinking tokens (billed at output rate) on auxiliary structured/JSON LLM calls.
+    # Gemini 3+ models use thinking_level ("minimal"/"low"/"medium"/"high"); Gemini 2.5 uses thinking_budget (int).
+    LLM_AUX_THINKING_LEVEL: str = "minimal"
+    LLM_AUX_THINKING_BUDGET: int = 0
     EMBEDDING_MODEL: str = "gemini-embedding-001"
     EMBEDDING_DIMENSIONS: int = 768
     # Load the Hugging Face reranker model from the local cache only, never contacting the Hub.
     # Turn on once the model has been downloaded; with an empty cache the reranker is skipped.
     HF_HUB_OFFLINE: bool = False
+    # Optional Hugging Face read token for higher Hub rate limits and suppressing unauthenticated warnings.
+    HF_TOKEN: str = ""
 
     # ── External Tools ───────────────────────────────────────────────────
-    TAVILY_API_KEY: str = ""
     GITHUB_TOKEN: str = ""
 
     # ── CORS ─────────────────────────────────────────────────────────────
@@ -50,7 +57,6 @@ class Settings(BaseSettings):
 
     # ── Limits & Guardrails ──────────────────────────────────────────────
     MAX_UPLOAD_SIZE_MB: int = 50
-    MAX_RESULTS_PER_SEARCH: int = 5
     MAX_RETRIEVED_CHUNKS: int = 20
     MAX_RESEARCH_DURATION_SECONDS: int = 300
 
@@ -58,7 +64,7 @@ class Settings(BaseSettings):
     # A library chunk counts as relevant when it is semantically close (RAG_STRONG_SIMILARITY), or
     # somewhat close (RAG_MIN_SIMILARITY) and covers RAG_MIN_BAND_COVERAGE of the question's keywords,
     # or covers RAG_MIN_KEYWORD_OVERLAP of them whatever the similarity. Coverage weights each keyword by
-    # how rare it is in the user's library. With nothing relevant, chat falls back to the web.
+    # how rare it is in the user's library.
     # gemini-embedding-001 puts unrelated chunks at 0.55-0.64, so similarity alone can't decide that band:
     # a payments podcast that mentions "coding" scored 0.63 for "vibe coding AI trend" questions.
     RAG_MIN_SIMILARITY: float = 0.57
@@ -67,11 +73,19 @@ class Settings(BaseSettings):
     RAG_MIN_KEYWORD_OVERLAP: float = 0.8
     RAG_MAX_CHUNKS: int = 8
     RAG_MAX_CHUNKS_PER_SOURCE: int = 3
+    # Local cross-encoder reranker (sentence-transformers) applied to relevant library candidates before capping.
+    # Degrades gracefully to Stage-1 hybrid ordering if disabled or if the model cannot load.
+    RAG_RERANK_ENABLED: bool = True
+    RAG_RERANK_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    RAG_RERANK_CANDIDATES: int = 20
+    RAG_RERANK_WEIGHT: float = 0.65
     # Before answering, an LLM grades the evidence (agentic corrective RAG): it sets aside off-topic sources and,
-    # when the rest doesn't answer the question, picks the next search (library or web) and writes its queries.
+    # when the rest doesn't answer the question, rewrites library search queries and retries.
     CHAT_EVIDENCE_GRADING: bool = True
     # Grade a first-pass library hit too (one grader call per research turn); off answers library hits ungraded
     CHAT_GRADE_FIRST_PASS: bool = True
+    # Skip first-pass grading when top retrieved evidence already exceeds strong similarity + keyword coverage
+    CHAT_SKIP_STRONG_FIRST_PASS: bool = True
     # Searches the grader may order per message after the first one
     CHAT_MAX_RETRIEVAL_RETRIES: int = 2
     # Queries per search, so a multi-part question can be searched part by part
@@ -136,6 +150,9 @@ class Settings(BaseSettings):
     RATE_LIMIT_KNOWLEDGE_GRAPHS: int = 30
     RATE_LIMIT_KNOWLEDGE_REEXTRACT: int = 2  # per hour: re-runs LLM extraction over every source
 
+    # Universal search (per minute). The search box debounces typing, so this is a pause-to-pause budget.
+    RATE_LIMIT_SEARCH: int = 90
+
     # Test Graph & Lab (per minute)
     RATE_LIMIT_TEST_EXTRACT: int = 10
     RATE_LIMIT_TEST_RETRIEVE: int = 20
@@ -161,13 +178,42 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: str = ""
 
     @property
+    def aux_llm_model(self) -> str:
+        return self.LLM_FAST_MODEL or self.LLM_MODEL
+
+    @property
+    def aux_llm_kwargs(self) -> dict:
+        """Model-compatible kwargs for auxiliary structured/JSON LLM calls (grader, graph extraction).
+
+        Gemini 3+ models use `thinking_level` (and fixed sampling defaults on 3.5+); passing
+        `thinking_budget=0` raises 400 INVALID_ARGUMENT. Gemini 2.5 models use `thinking_budget`.
+        """
+        model = self.aux_llm_model
+        normalized = model.removeprefix("models/").lower()
+        kwargs: dict = {
+            "model": model,
+            "google_api_key": self.GEMINI_API_KEY,
+        }
+        if normalized.startswith("gemini-3"):
+            if self.LLM_AUX_THINKING_LEVEL:
+                kwargs["thinking_level"] = self.LLM_AUX_THINKING_LEVEL
+        elif normalized.startswith("gemini-2.5"):
+            kwargs["temperature"] = 0
+            kwargs["thinking_budget"] = self.LLM_AUX_THINKING_BUDGET
+        else:
+            kwargs["temperature"] = 0
+        return kwargs
+
+    @property
     def max_upload_bytes(self) -> int:
         return self.MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
 
 settings = Settings()
 
-# huggingface_hub reads this from os.environ once, at import, and pydantic doesn't export .env values,
-# so export it here: config is imported before anything that pulls in huggingface_hub.
+# huggingface_hub reads these from os.environ once, at import, and pydantic doesn't export .env values,
+# so export them here: config is imported before anything that pulls in huggingface_hub.
 if settings.HF_HUB_OFFLINE:
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
+if settings.HF_TOKEN:
+    os.environ.setdefault("HF_TOKEN", settings.HF_TOKEN)

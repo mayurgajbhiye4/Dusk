@@ -1,79 +1,84 @@
 # Dusk: AI Research Workspace
 
-Dusk is a research workspace that answers questions from your own sources. You add web pages, PDF and Word documents, GitHub repositories, YouTube videos or plain text to a library. Dusk indexes them for search and builds a knowledge graph of the concepts they mention. The Copilot then answers questions with citations, searching your library, the graph and, when needed, the web.
+Dusk is a source-grounded research workspace that answers questions from your own library. Add web pages, PDFs, Word documents, GitHub repositories, YouTube videos, or text/Markdown files; Dusk indexes them into pgvector and builds a per-user knowledge graph of typed research relationships in Neo4j. The Research Copilot streams cited answers across your library, your graph, and—when needed—the live web.
 
 ## What it does
 
-- **Library.** Add a YouTube video, a GitHub repository or a web page by URL, or upload a file (PDF, Word `.docx`, text or Markdown). A web page link that turns out to be a PDF or Word file is read as that document. Each source is extracted, chunked and embedded (pgvector), and its entities and relations go into a per-user knowledge graph (Neo4j).
-- **Research sessions.** Each conversation has its own attached sources and a source policy: answer from sources only, or sources first with the web as a fallback.
-- **Copilot chat.** Answers stream in with numbered citations, the evidence quotes behind them, related concepts from the graph, and suggested follow-up questions. A collapsible "Research path" shows every search and retry behind an answer.
-- **Knowledge map.** Interactive graph views of everything you've ingested, per source or across your whole library. What you like, explore or are curious about is stored as user memory and used to suggest questions.
-- **Accounts.** Email and password, or Google sign-in.
+- **Library & file uploads.** Add web pages, PDFs, Word `.docx` files, GitHub repositories, or YouTube videos by URL, or upload files directly (PDF, `.docx`, `.txt`, `.md`). URLs are inspected by magic bytes rather than extension or `Content-Type`, so a PDF or `.docx` link is extracted as that document. URLs pasted inside a chat message are also ingested and attached to the session automatically.
+- **Unified research workspace.** Each session brings together three synchronized panels: collapsible **History & Sources** on the left, an interactive **Knowledge Map** in the center, and the **Research Copilot** on the right (docked on wide screens, floating or sheet on narrower viewports, preserving state across breakpoints). Open sessions persist as top-bar tabs.
+- **Knowledge map.** Interactive concept graph scoped to your active session, a single selected source, or a multi-source comparison (`Ctrl/⌘`-click sources to compare side-by-side or inspect shared concepts). Entities are deduplicated across documents per user and linked with 17 typed research relationships (`SUPPORTS`, `CONTRADICTS`, `DEPENDS_ON`, `OUTPERFORMS`, etc.). Supports drag-and-drop or pasted links directly onto the canvas and background relation rebuilding.
+- **Copilot chat.** Answers stream over Server-Sent Events with numbered inline citations, hover/click passage cards showing the exact evidence quotes, related graph connections, and typed research threads (`Gap`, `Tension`, `Deeper`). A collapsible research timeline shows every search, evidence verdict, dropped off-topic source, and retry behind an answer.
+- **Universal search (`Ctrl/⌘+K`).** Instant debounced search across all of your sessions, library sources, knowledge-graph concepts, entities, and typed relations; selecting a hit jumps straight to the session, source, or concept on the map.
+- **Memory & curiosity.** User interactions (`LIKES`, `DISLIKES`, `EXPLORED`, `CURIOUS_ABOUT`) in Neo4j and vector-indexed session memories in PostgreSQL personalize retrieval and drive suggested starter prompts.
+- **Evaluation & monitoring (RAGAS).** Built-in CLI for synthetic test set generation, offline evaluation runs with baseline comparison and CI alert floors, plus optional sampled online quality monitoring in production.
+- **Accounts.** Email and password registration/login, or Google sign-in via Google Identity Services.
 
 ## Architecture
 
-A modular monolith: one React single-page app, one FastAPI service, PostgreSQL for relational data and vectors, and Neo4j for the knowledge graph.
+A modular monolith: one React single-page app, one FastAPI service, PostgreSQL 16 + pgvector for relational data and embeddings, and Neo4j 5 for the per-user knowledge graph and user memory.
 
 ```mermaid
 flowchart LR
     UI[React SPA<br/>Vite] -- REST + SSE --> API[FastAPI<br/>/api/v1]
     API --> Chat[Research chat<br/>LangGraph]
-    API --> Ingest[Source ingestion]
+    API --> Ingest[Source ingestion<br/>URLs + uploads]
+    API --> Search[Universal search]
     Ingest -- chunks + embeddings --> PG[(PostgreSQL 16<br/>+ pgvector)]
-    Ingest -- entities + relations --> NEO[(Neo4j 5)]
+    Ingest -- entities + typed relations --> NEO[(Neo4j 5)]
     Chat --> PG
     Chat --> NEO
-    Chat --> Web[Tavily web search]
     Chat --> LLM[Google Gemini<br/>chat + embeddings]
+    Chat -. optional sample .-> Eval[RAGAS online eval]
+    Eval --> PG
     Ingest --> LLM
+    Search --> PG
+    Search --> NEO
 ```
 
-**Ingestion** runs inside the `POST /sources` request: extract text (web page, GitHub repository, YouTube transcript or raw text), chunk it, embed it with Gemini into `source_chunks`, then extract entities and relations into Neo4j. If embedding fails, the source ends in `failed` and can be added again. If graph extraction fails, the source is still indexed.
+**Ingestion** runs inside the `POST /sources` or `POST /sources/upload` request (and their `/sessions/{id}/sources*` equivalents): extract text (YouTube transcript, GitHub repository, PDF, Word `.docx`, HTML web page, or uploaded `.txt`/`.md`), chunk it, embed it with Gemini into `source_chunks`, then extract entities and typed research relations into Neo4j. Uploaded files are validated and parsed before anything is saved. If embedding fails, the source ends in `failed` and can be retried; if graph extraction fails, the source remains indexed.
 
-**Chat** is a corrective RAG pipeline (below), streamed to the browser over Server-Sent Events. Answers, citations and the research trace are saved on the chat message.
+**Chat** is an agentic corrective RAG pipeline (below), streamed to the browser over Server-Sent Events. Answers, citations, evidence quotes, graph relations, research threads, and the research trace are saved on the chat message, followed by session title/summary generation, session/user memory updates, and optional sampled RAGAS scoring.
 
-### How answers are grounded: corrective RAG
+### How answers are grounded: agentic corrective RAG
 
-Research chat uses **corrective retrieval-augmented generation**: hybrid retrieval over three sources, plus an evidence check that rewrites the search and switches source when the evidence doesn't answer the question. The pipeline is a LangGraph graph in [`backend/app/agent/`](backend/app/agent/).
+Research chat uses **agentic corrective RAG** built with LangGraph in [`backend/app/agent/`](backend/app/agent/): hybrid library and graph retrieval, followed by an LLM evidence check that drops off-topic sources and writes up to 3 targeted library search queries within a bounded retry budget.
 
 ```mermaid
 flowchart LR
-    Q([Question]) --> R[Library + knowledge graph]
-    R -->|nothing relevant, or web forced| W[Web search]
-    R --> E{Evidence check}
-    W --> E
-    E -->|sufficient, or no retries left| G[Answer with citations]
-    E -->|insufficient: rewrite query| R
-    E -->|insufficient: rewrite query| W
+    Q([Question]) --> R[Retrieve<br/>pgvector + Neo4j]
+    R --> E{Evidence check<br/>grade + refine + plan}
+    E -->|sufficient or budget spent| G[Generate<br/>streamed cited answer]
+    E -->|action: library, 1-3 queries| R
 ```
 
-1. **Hybrid retrieval.** Each question searches the user's library (pgvector semantic search plus keyword matching) and the knowledge graph (Neo4j entities, their relations, and the documents linked to them). Sources attached to the session or linked through the graph rank higher.
-2. **Web fallback.** If nothing in the library is relevant, or the user turns on "Web always", Dusk searches the web with Tavily.
-3. **Evidence check.** Before answering, an LLM judges whether the evidence directly answers the question. It judges the evidence only, not its own knowledge. Short conversational messages skip this step.
-4. **Query rewriting and source switching.** When the evidence falls short, the same check writes a standalone, more specific query and picks where to run it: the library and graph, or the web. By default it switches away from the source just searched, and it never repeats a search that already ran.
-5. **Retry, then answer.** Retrieval runs again with the rewritten query, up to `CHAT_MAX_RETRIEVAL_RETRIES` times (default 2). Evidence from every attempt is merged and de-duplicated. The answer cites each claim, and if the evidence is still thin it says what is missing.
+1. **Hybrid retrieval.** Each turn searches the user's library (pgvector cosine similarity plus whole-word keyword matching weighted by library-wide IDF) and knowledge graph (matched entities, typed neighbors, linked documents, and user memories), plus top session memories. Sources attached to the active session or linked through the graph rank higher. Short follow-ups inherit the previous question for retrieval context.
+2. **Evidence check & knowledge refinement.** Before answering, a temperature-0 Gemini grader judges the numbered evidence excerpts strictly against the question (skipping only conversational turns under 4 words, or first-pass hits if `CHAT_GRADE_FIRST_PASS` is off). It sets aside off-topic library sources (`rejected`) so later retries never reintroduce them.
+3. **Agentic query planning & retries.** When evidence is insufficient, the grader writes 1 to `CHAT_MAX_SEARCH_QUERIES` (default 3) standalone library search queries, decomposing multi-part questions when needed. Code enforces guardrails: max `CHAT_MAX_RETRIEVAL_RETRIES` (default 2) retries and no duplicate queries.
+4. **Grounded synthesis & extras.** Evidence from all attempts is merged and deduplicated. The answer streams with deterministic `[n]` citations, server-computed passage quotes (no extra LLM call), grounded graph relations (`R1..`), and follow-up research threads (`GAP`, `TENSION`, `DEEPER`). If no relevant library or graph evidence is found, the assistant states plainly that the topic isn't covered in the current library.
 
 | Setting (`backend/app/core/config.py`) | Default | Effect |
 | --- | --- | --- |
-| `CHAT_EVIDENCE_GRADING` | `True` | Turns the evidence check, and therefore query rewriting and retries, on or off |
-| `CHAT_MAX_RETRIEVAL_RETRIES` | `2` | Extra searches allowed per message after the first |
-| `RAG_MIN_SIMILARITY` | `0.55` | Similarity a library passage needs to count as relevant |
+| `CHAT_EVIDENCE_GRADING` | `True` | Enables the evidence check, off-topic source filtering, and planned retries |
+| `CHAT_GRADE_FIRST_PASS` | `True` | Grades first-pass library hits too (off answers first-pass hits ungraded) |
+| `CHAT_MAX_RETRIEVAL_RETRIES` | `2` | Maximum extra searches the grader may order per message |
+| `CHAT_MAX_SEARCH_QUERIES` | `3` | Maximum queries generated per planned search |
+| `RAG_MIN_SIMILARITY` / `RAG_STRONG_SIMILARITY` | `0.57` / `0.66` | Band requiring IDF keyword coverage vs. standalone semantic relevance threshold |
 
-Each evidence check is an extra LLM call, counted against the per-user `PIPELINE_LLM_RPM` limit. If the check fails or hits that limit, Dusk answers with the evidence it already has.
+Each evidence check is an internal LLM call counted against the per-user `PIPELINE_LLM_RPM` limit (its tokens are never streamed). If grading errors or hits the rate limit, the pipeline fails open to answer generation.
 
-**Not covered yet:** the first route (library first, web as a fallback) is a fixed rule rather than a model decision, and the model doesn't call search tools on its own or break questions into sub-questions.
+**Fixed boundaries:** the first pass always searches the user's library and knowledge graph first rather than letting an LLM skip the library upfront, and answer generation itself does not invoke open-ended tool calls—the LangGraph loop owns tool dispatch and retry budgets.
 
 ## Tech stack
 
 | Area | Components |
 | --- | --- |
-| Frontend | React 18, TypeScript, Vite 6, Tailwind CSS 4, Radix UI, TanStack Query, React Router, React Hook Form + Zod, Axios, React Flow (`@xyflow/react`) + `d3-force` for graph views, `react-markdown` for answers |
+| Frontend | React 18, TypeScript, Vite 6, Tailwind CSS 4, Radix UI, TanStack Query, React Router v7, React Hook Form + Zod v4, Axios, React Flow (`@xyflow/react`) + `d3-force` for graph views, `react-markdown` (`remark-gfm`, `rehype-raw`) |
 | Backend | Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0 (async, asyncpg), Alembic, structlog |
-| AI | LangGraph, LangChain Google GenAI, Google Gemini (`gemini-2.0-flash` chat, `gemini-embedding-001` embeddings, 768 dimensions) |
+| AI & Evaluation | LangGraph, LangChain Google GenAI, Google Gemini (`gemini-2.0-flash` chat, `gemini-embedding-001` embeddings, 768 dimensions), RAGAS (synthetic test sets, offline runs, online monitoring), `sentence-transformers` cross-encoder reranker (debug endpoint) |
 | Data | PostgreSQL 16 + pgvector, Neo4j 5 |
-| External services | Tavily (web search), GitHub API (repository sources), YouTube transcripts, Google Identity Services (sign-in) |
-| Extraction | trafilatura, BeautifulSoup, youtube-transcript-api |
-| Auth & security | JWT bearer tokens, bcrypt, per-user rate limits on endpoints and model calls, SSRF checks on fetched URLs |
+| External services | GitHub API (repository ingestion), YouTube transcripts, Google Identity Services (sign-in) |
+| Extraction | trafilatura, BeautifulSoup, `pypdf`, `python-docx`, `youtube-transcript-api`, `yt-dlp` |
+| Auth & security | PyJWT bearer tokens, bcrypt, `google-auth`, per-user/per-IP sliding-window rate limits (endpoints + pipeline), SSRF checks on URLs and redirects, prompt-injection sanitization, magic-byte upload validation |
 | Testing & CI | pytest, Ruff, Vitest + Testing Library, ESLint, GitHub Actions |
 
 ## Repository layout
@@ -81,35 +86,43 @@ Each evidence check is an extra LLM call, counted against the per-user `PIPELINE
 ```text
 backend/
   app/
-    api/v1/       REST endpoints: health, auth, users, sources, sessions, chat, knowledge
-    agent/        Research chat LangGraph graph (retrieve, evaluate, generate)
-    services/     Ingestion, extractors, chunking, embeddings, chat streaming, sessions, auth
-    graph/        Neo4j knowledge-graph engine
-    memory/       Per-user memory and suggested starter questions
-    db/, schemas/ SQLAlchemy models and Pydantic schemas
+    api/v1/       REST endpoints: health, auth, users, sources, sessions, chat, knowledge, search, graph-test
+    agent/        Agentic corrective RAG LangGraph pipeline (graph, state, nodes, evidence quotes)
+    services/     Ingestion, source lifecycle, extractors (web, PDF, DOCX, GitHub), chunking,
+                  embeddings, chat streaming, sessions, search, session memory, suggestions, auth
+    graph/        Neo4j knowledge-graph engine (entity resolution, 17 typed relations, graph search)
+    memory/       Per-user Neo4j memory store and curiosity-driven starter prompts
+    retrieval/    IDF keyword scoring, graph-fact formatting, cross-encoder reranker
+    evaluation/   RAGAS judge, offline/online metrics, background monitor, CLI
+    tools/        Multi-strategy YouTube transcript extraction
+    utils/        SSRF URL validation, untrusted-text sanitization, token estimation
+    db/, schemas/ SQLAlchemy models (10 tables) and Pydantic v2 schemas
   alembic/        Database migrations
   tests/          Unit and API tests
 frontend/
   src/
-    api/          One client module per backend area
-    features/     landing, auth, workspace (copilot chat, graph canvas, session flow), theme
-    components/   Shared UI primitives
-docs/             Architecture, AI workflows, API reference, development guide
+    api/          Typed API modules: auth, sessions, sources, chat, knowledge, search
+    app/          Router, providers, root layout
+    features/     landing, marketing, auth, theme, research, workspace
+                  (session flow, graph canvas, copilot chat, universal search)
+    components/   Shared UI primitives (Radix UI), markdown renderer, brand/layout components
+    lib/          Citation claim alignment, rate-limit manager, debouncing, formatting, motion
+docs/             Architecture, AI workflows, API reference, RAGAS evaluation, development guide
 ```
 
 ## Quickstart
 
-You need Docker, a Google AI Studio key (`GEMINI_API_KEY`) and, optionally, a Tavily key for web search.
+You need Docker and a Google AI Studio key (`GEMINI_API_KEY`).
 
 1. Create the backend environment file and fill in `SECRET_KEY` and `GEMINI_API_KEY`:
    ```bash
    cp backend/.env.example backend/.env
    ```
-2. Start everything (PostgreSQL, Neo4j, backend with migrations, frontend):
+2. Start everything (PostgreSQL + pgvector, Neo4j, backend with migrations, frontend):
    ```bash
    docker compose up --build      # or: make up
    ```
-3. Open the app at http://localhost:5173. The API is at http://localhost:8000/api/v1, with Swagger at http://localhost:8000/docs.
+3. Open the app at http://localhost:5173. The API is at http://localhost:8000/api/v1, with Swagger at http://localhost:8000/docs (when `DEBUG=true`).
 
 To run the apps outside Docker, start only the databases with `docker compose up -d postgres neo4j`, then:
 
@@ -131,8 +144,8 @@ Run all tests with `make test` and all linters with `make lint`.
 
 ## Documentation
 
-- [docs/architecture.md](docs/architecture.md): system design, database schema, security, state machines
-- [docs/ai-workflows.md](docs/ai-workflows.md): the chat pipeline, streaming events and tuning settings
-- [docs/api.md](docs/api.md): endpoint reference
-- [docs/evaluation.md](docs/evaluation.md): RAGAS metrics, synthetic test sets, offline runs and production quality monitoring
-- [docs/development.md](docs/development.md): environment variables, Google sign-in setup, migrations, testing
+- [docs/architecture.md](docs/architecture.md): system design, knowledge graph model, database schema, security guardrails, state machines, frontend architecture
+- [docs/ai-workflows.md](docs/ai-workflows.md): agentic corrective RAG pipeline, streaming events, knowledge graph extraction, memory, and tuning settings
+- [docs/api.md](docs/api.md): REST and SSE endpoint reference
+- [docs/evaluation.md](docs/evaluation.md): RAGAS metrics, synthetic test sets, offline runs, and production quality monitoring
+- [docs/development.md](docs/development.md): environment variables, Google sign-in setup, Docker/local dev, migrations, testing, and CI

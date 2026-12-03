@@ -2,7 +2,9 @@
 
 ## Research Chat Pipeline (Agentic Corrective RAG)
 
-Research chat answers one message at a time and streams the answer as it is written. It uses **agentic corrective RAG**. Hybrid retrieval runs first. Then an LLM evidence check grades what was found, sets aside off-topic sources, and decides the next step: answer, search the library again, or search the web, using up to three queries it writes itself. Code enforces the guardrails: a retry budget, no repeated searches, and the web only when it is configured. The graph is built in `app/agent/graph.py`, and its nodes are in `app/agent/nodes.py`.
+Research chat answers one message at a time and streams the answer as it is written. It uses **agentic corrective RAG**. Hybrid retrieval runs first. Then an LLM evidence check grades what was found, sets aside off-topic sources, and decides whether to answer or search the library again using up to three queries it writes itself. Code enforces the guardrails: a retry budget and no repeated searches. The graph is built in `app/agent/graph.py`, and its nodes are in `app/agent/nodes.py`.
+
+Before the graph starts, `services/chat_service.py` saves the user message, loads up to 10 prior conversation turns (`HISTORY_MESSAGES`, capped at 4,000 chars each, merging consecutive same-role turns), and auto-detects any URLs in the message—ingesting and attaching them to the session so retrieval sees them immediately.
 
 ```text
                     ┌──────────────┐
@@ -10,126 +12,129 @@ Research chat answers one message at a time and streams the answer as it is writ
                     └──────┬───────┘
                            ↓
                     ┌──────────────┐
-          ┌────────→│   retrieve   │  library (pgVector) + knowledge graph (Neo4j)
+          ┌────────→│   retrieve   │  library (pgvector + IDF keywords) + knowledge graph (Neo4j) + session memories
           │         └──────┬───────┘
-          │                │ should_search_web
-          │       ┌────────┴─────────┐
-          │       │ user asked for   │ otherwise
-          │       │ web search       │
-          │       ↓                  │
-          │  ┌──────────────┐        │
-          ├─→│  web_search  │        │  Tavily
-          │  └──────┬───────┘        │
-          │         ↓                ↓
+          │                ↓
           │       ┌────────────────────┐
           │       │      evaluate      │  grade, drop off-topic sources, pick next action
           │       └─────────┬──────────┘
           │                 │ route_after_evaluation
           │  action library │  answer, skipped,
-          └──── or web ─────┤  or no retries left
-          (next_source)     ↓
+          └─────────────────┤  or no retries left
+                            ↓
                     ┌──────────────┐
-                    │   generate   │  cited answer, streamed
+                    │   generate   │  cited answer (streamed) + evidence quotes + relations + threads
                     └──────┬───────┘
                            ↓
                           END
 ```
 
-Every research turn is graded, including a first-pass library hit (`CHAT_GRADE_FIRST_PASS`). The grader picks what runs next: `retrieve` with new queries, `web_search` with its own queries, or `generate`. This repeats up to `CHAT_MAX_RETRIEVAL_RETRIES` times. When the budget runs out, the web is searched once more as a top-up if it hasn't been searched yet. The answer combines everything that wasn't set aside.
+Every research turn is graded, including a first-pass library hit (`CHAT_GRADE_FIRST_PASS`). The grader picks what runs next: `retrieve` with new queries, or `generate`. This repeats up to `CHAT_MAX_RETRIEVAL_RETRIES` times. The answer combines everything that wasn't set aside.
 
 ### 1. Retrieve (`retrieve_node`)
-- **Queries**: on a retry, the `search_queries` the grader planned, each searched in turn (one DB session) with one shared embedding call. Otherwise this turn's message, prefixed with the previous user message when it is a short follow-up (under 12 words) and that message isn't small talk (under 4 words), so "what about its limitations?" still finds the right sources.
-- **Knowledge graph**: `graph_engine.get_graph_evidence` returns the user's entities that match the query, with their neighbours, linked documents and memories. `get_related_sources_from_graph` returns the documents linked to those entities.
-- **Library**: pgVector semantic candidates plus keyword (`ILIKE`) candidates, most query terms matched first, across the user's library. For "summarize this" questions, the opening chunks of the session's attached sources are added too.
-- **Relevance filter** (`select_relevant_chunks`): a chunk is kept when its similarity reaches `RAG_STRONG_SIMILARITY`, or reaches `RAG_MIN_SIMILARITY` while covering `RAG_MIN_BAND_COVERAGE` of the question's keywords, or covers `RAG_MIN_KEYWORD_OVERLAP` of them at any similarity. Keywords match as whole words (plurals allowed), and coverage weights each one by its rarity (IDF) across the user's library chunks, so a chunk that only shares generic words ("coding", "AI") with the question doesn't count. Unrelated chunks score up to ~0.64 with this embedding model, so similarity alone only decides above that. Sources attached to the session get a slightly lower bar and a score boost; graph-linked sources get a score boost only. Results are capped per source (`RAG_MAX_CHUNKS_PER_SOURCE`) and in total (`RAG_MAX_CHUNKS`).
-- **On a retry**: new chunks are merged with earlier ones (`merge_chunks` dedupes by id, keeps the best score, and re-ranks). Sources in `rejected` are skipped. Earlier graph evidence is kept if the new queries find none.
+- **Queries**: on a retry, the `search_queries` the grader planned, each searched in turn (one DB session) with one shared Gemini embedding call. Otherwise this turn's message, prefixed with the previous user message when it is a short follow-up (under 12 words) and that message isn't small talk (under 4 words), so "what about its limitations?" still finds the right sources.
+- **Knowledge graph**: `graph_engine.get_graph_evidence` returns the user's entities that match the query, with their typed research neighbors, numbered relations (`R1..`), linked documents, and user memories. `get_related_sources_from_graph` returns up to 6 documents linked to those entities (directly, one relation hop away, or by title).
+- **Session memories**: `retrieve_session_memories` fetches up to 3 relevant `session_memories` rows from PostgreSQL using pgvector distance on the first query embedding.
+- **Library**: pgvector semantic candidates (top 24) plus keyword (`ILIKE`) candidates (top 12, most query terms matched first) across the user's library. For summary questions (`SUMMARY_HINTS`), chunks 0 and 1 of the session's attached sources are added as intro chunks. If Gemini embeddings are unavailable (`EmbeddingUnavailable`), library search is skipped cleanly.
+- **Relevance filter & reranking** (`_score_relevant_chunks` → `_rerank_chunks` → `_diversify`): a chunk is kept when it is an intro chunk, or its similarity reaches `RAG_STRONG_SIMILARITY`, or it reaches `RAG_MIN_SIMILARITY` while covering `RAG_MIN_BAND_COVERAGE` of the question's keywords, or it covers `RAG_MIN_KEYWORD_OVERLAP` of them at any similarity. Keywords match as whole words (plurals allowed), and coverage weights each term by its inverse document frequency (IDF) across the user's library chunks, so sharing only generic words ("coding", "AI") does not pass. Sources attached to the session get a slightly lower similarity bar (`-0.05`) and a score boost (`+0.08`); graph-linked sources get a score boost (`+0.06`). When `RAG_RERANK_ENABLED=true` and more than one chunk survives, the top `RAG_RERANK_CANDIDATES` (20) are scored off the event loop by the local cross-encoder (`RAG_RERANK_MODEL`), sigmoid-normalized, and blended (`RAG_RERANK_WEIGHT`, default `0.65`) with the Stage-1 score while preserving session/graph/intro boosts (falling back cleanly if the model is unavailable). Results are then capped per source (`RAG_MAX_CHUNKS_PER_SOURCE`) and in total (`RAG_MAX_CHUNKS`).
+- **On a retry**: new chunks are merged with earlier ones (`merge_chunks` dedupes by ID, keeps the highest score, re-ranks, and re-caps). Sources in `rejected` are skipped. Earlier graph evidence is kept if the new queries find none.
 - **Output**: `retrieved_chunks`, `graph_evidence`, `session_memories`, and one entry per query appended to `searched`.
 
-### 2. Web Search (`web_search_node`)
-- **When**: on the first pass if the user forced web search ("Web always"). Otherwise when the grader picks the web, or once as a top-up when the retry budget runs out and the web hasn't been searched yet. Never without a Tavily key.
-- **Queries**: same rule as `retrieve`. The grader's queries run concurrently.
-- **Output**: results with a URL and snippet only, never placeholder results. On a retry, new pages are added to earlier results by URL, except pages in `rejected`. Appends one entry per query to `searched`.
-
-### 3. Evidence Check (`evaluate_evidence_node`)
-- **Goes straight to `generate`** when the message is conversational (under 4 words), or when the first library search found chunks and `CHAT_GRADE_FIRST_PASS` is off.
-- **Goes to the web fallback without grading** when `CHAT_EVIDENCE_GRADING` is off or the retry budget is spent.
-- **Grader**: one call to `grader_llm` (temperature 0, tagged `evidence_grader` so its tokens are never streamed to the user). The prompt holds:
-  - the last few turns;
+### 2. Evidence Check (`evaluate_evidence_node`)
+- **Goes straight to `generate`** when the message is conversational (under 4 words), `CHAT_EVIDENCE_GRADING` is off, the first library search found chunks and `CHAT_GRADE_FIRST_PASS` is off, or the retry budget is spent.
+- **Grader**: one call to `grader_llm` (temperature 0, `max_output_tokens=1024`, tagged `evidence_grader` so its tokens are never streamed to the user). The prompt holds:
+  - the last 4 turns;
   - the searches already run, with their result counts;
-  - up to 10 numbered evidence excerpts;
-  - the search tools available (web only with a Tavily key).
+  - up to 10 numbered evidence excerpts (up to 4,000 chars each);
+  - the available search tool (`library`).
 
-  The grader is told to judge the evidence only, not its own knowledge.
+  The grader is instructed to judge only the evidence provided, not its own knowledge.
 - **Verdict** (JSON, read by `parse_verdict`):
   ```json
-  {"sufficient": false, "reason": "Needs recent results", "action": "web",
-   "queries": ["RAG evaluation benchmarks 2026"], "drop": [3]}
+  {"sufficient": false, "reason": "Only tangential", "action": "library",
+   "queries": ["RAG evaluation benchmarks"], "drop": [3]}
   ```
-  - `action` is `answer`, `library` or `web`. A sufficient verdict always answers.
-  - `queries` holds 1–3 standalone queries (pronouns resolved, key terms and synonyms), with several only for questions that have distinct parts.
+  - `action` is `answer` or `library`. A `sufficient: true` verdict always forces `action = "answer"`.
+  - `queries` holds 1–3 standalone queries (`CHAT_MAX_SEARCH_QUERIES`, pronouns resolved, key terms/synonyms), using multiple queries only when the question has distinct parts.
   - `drop` lists the source numbers that are off-topic.
-  - Replies in the older `{"sufficient", "reason", "query"}` format still parse, as a library retry.
-- **Knowledge refinement** (`refine_evidence`): the dropped library sources and web pages are removed from the evidence and added to `rejected`, so later searches can't bring them back. The knowledge-graph source is never dropped. A verdict that says "sufficient" but drops every source is contradictory, so the evidence is kept.
-- **Next search** (`next_search`, `plan_queries`): the grader's tool, if available, with any queries already run on that tool removed. If nothing new is left there, the other tool is tried; if nothing is left there either, the turn answers.
-- **Output on a search**: `next_source`, `search_queries` (`search_query` is the first), and `retrieval_attempts + 1`. On the web fallback, `next_source = "web"`. Otherwise `next_source = None`.
-- **Fail-open**: if grading errors, hits the `pipeline:llm` rate limit, or returns unreadable JSON, the planned search is skipped and the web fallback runs.
+  - Replies in the older `{"sufficient", "reason", "query"}` format still parse as a `library` retry.
+- **Knowledge refinement** (`refine_evidence`): dropped library sources are removed from state and added to `rejected`, so later searches cannot reintroduce them. The knowledge-graph source is never dropped. A contradictory verdict (`sufficient: true` while dropping every source) leaves the evidence intact.
+- **Next search** (`next_search`, `plan_queries`): runs any planned `library` queries not already run; if nothing new remains, the turn answers.
+- **Output on a search**: `next_source`, `search_queries` (`search_query` is the first), and `retrieval_attempts + 1`. Otherwise `next_source = None`.
+- **Fail-open**: if grading errors, hits `pipeline:llm`, or returns unreadable JSON, the planned search is skipped and generation proceeds.
 
-### 4. Generate (`generate_node`)
-- **Numbered sources**: library sources first (grouped by document), then one knowledge-graph source, then web results. Each is labelled `LIBRARY`, `KNOWLEDGE GRAPH` or `WEB` in the prompt.
-- **Answer format**: one synthesized paragraph (2-3 plain sentences, at most 70 words, direct answer first), then 2-4 one-line bullets whenever there are sources to draw on (none only for a conversational message, or when the paragraph says it all). Bullets carry citations exactly like the paragraph's sentences. No headings, tables, bold, or notes about which sources were or weren't used. The reference list is appended by `chat_service` (name + link only), never written by the model.
-- **Prompt notes**: when library and web evidence are both present, the prompt asks for one combined answer. After a retry, the prompt lists every search that ran and asks the model to name what is still missing in one bullet rather than fill gaps with uncited claims.
-- **After the answer**: in the same call, the model writes `FOLLOW_UPS_MARKER`, then `" | "`-separated lines that `split_answer_extras` parses. The answer message keeps only the text before the marker, and `chat_service.FollowUpStreamFilter` holds the marker and everything after it out of the token stream, even when the marker is split across deltas.
-  - `REL | R2 | why it matters`: up to 3 knowledge-graph relations the answer relied on. The graph evidence numbers its edges `R1..` (`graph_facts.relations_from_entities`, listed under `Relations:` in the KNOWLEDGE GRAPH source), and only ids that exist are kept, so every relation shown is a real edge in the user's graph.
-  - `GAP | statement | question?`, `TENSION | statement | question?`, `DEEPER | concept | question?`: up to `CHAT_SUGGESTION_COUNT` research threads, without source titles. Bare question lines are still accepted as `deeper` threads. Their questions become `follow_ups`. When the model writes none, `suggestion_service.build_threads` builds title-free fallback questions from the graph and library evidence. These are always `deeper` threads with no statement, because without a model reading the sources there is no real gap or conflict to claim.
-- **Evidence quotes** (`agent/evidence.py`): each cited sentence, in the paragraph or a bullet (`split_claims`, keyed by `claim_key`), gets one quote for every library or web source it cites: the 1-2-sentence window of that source that shares the most content words with it, but only when that window shares at least 2 content words and at least 35% of the claim's content words. So a sentence citing `[2][3]` can have two quotes, one per citation. Each cited source also gets one quote for the answer as a whole (`sources`, keyed by citation number: its closest window, else its opening passage), which a citation falls back to when its own sentence has no quote. Knowledge-graph sources are never quoted. No model call. The frontend mirrors `claim_key` (`claimKey` in `lib/citations.ts`) to find the same sentence in the rendered answer.
-- **Citations**: only sources the answer actually cites by `[n]` (or names, for library sources) are returned. The chat renders the `[n]` markers as small numbered circles matching the numbers in the Sources list.
+### 3. Generate (`generate_node`)
+- **Context & numbered sources**: Non-citable `USER CONTEXT` (Neo4j user memories + retrieved `session_memories`), followed by `RETRIEVED SOURCES` numbered from 1: library sources first (grouped by document, up to 3 chunks each), then one `KNOWLEDGE GRAPH` source. The formatted source blocks are also returned as `contexts` for RAGAS evaluation.
+- **Answer format**: one synthesized paragraph (2–3 plain sentences, at most 70 words, direct answer first), then 2–4 one-line bullets (at most 16 words each) whenever there are sources to draw on (skipped only for small talk or when the paragraph says it all). Bullets carry `[n]` citations just like sentences. No headings, tables, bold/italics, emoji, or model-written bibliographies. `chat_service` enforces hard bounds (`CHAT_MAX_OUTPUT_TOKENS` on the model and `AnswerLineLimiter` at `CHAT_MAX_ANSWER_LINES` lines while streaming, auto-closing any open code fence) and appends the canonical reference list (`REFERENCES_MARKER`, name + link only).
+- **Prompt notes**: when no library or graph evidence is found, the prompt instructs the model to reply briefly for small talk or state plainly that the topic isn't covered in the current library; after retries, it lists every search that ran and instructs the model to name what is still missing in one bullet rather than filling gaps with uncited claims.
+- **After the answer**: in the same LLM call, the model writes `FOLLOW_UPS_MARKER` (`@@FOLLOW_UPS@@`), then `" | "`-separated lines parsed by `split_answer_extras`. `chat_service.FollowUpStreamFilter` strips the marker and everything after it from the SSE stream, even across split token deltas:
+  - `REL | R2 | why it matters`: up to 3 knowledge-graph relations the answer relied on. Only IDs present under `Relations:` in the `KNOWLEDGE GRAPH` block (`graph_facts.relations_from_entities`) are kept, guaranteeing every rendered relation is a real edge in the user's graph.
+  - `GAP | statement | question?`, `TENSION | statement | question?`, `DEEPER | concept | question?`: up to `CHAT_SUGGESTION_COUNT` title-free research threads. Bare question lines still parse as `deeper` threads. When the model writes none, `suggestion_service.suggest_threads` builds fallback title-free `deeper` questions from graph neighbors, central document entities, and library coverage (no LLM call).
+- **Evidence quotes** (`agent/evidence.py`): each cited sentence (`split_claims`, keyed by `claim_key`) gets one quote for every library source it cites: the 1–2-sentence window (<= 300 chars) sharing the most content words with the claim, requiring at least 2 shared content words and >= 35% of the claim's content words. Each cited source also gets one answer-level fallback quote (`sources`, keyed by citation number: best overlap with the answer, else opening passage). Knowledge-graph sources are not quoted. No extra model call. The frontend mirrors `claim_key` (`claimKey` in `frontend/src/lib/citations.ts`).
+- **Citations**: only sources actually cited by `[n]` (or named, for library sources) are kept; if `AnswerLineLimiter` truncates the answer, citations are filtered to the kept text.
+- **Post-stream side effects (`chat_service.py`)**: after persisting the assistant message and citations and auto-updating the session title/summary (`update_session_summary_and_title`), the server emits the `done` event, then runs three non-blocking/non-fatal steps:
+  1. `maybe_schedule_online_eval` (RAGAS background scoring when `EVAL_ONLINE_ENABLED=true` and sampled);
+  2. `persist_session_memory` (extracts a <= 25-word insight, embeds with Gemini, stores in `session_memories`);
+  3. `UserMemoryStore.record_chat_interaction` (links matched user graph entities via `EXPLORED` and invalidates the curiosity cache).
 
-### 5. State (`app/agent/state.py`)
+### 4. State (`app/agent/state.py`)
 | Field | Meaning |
 | --- | --- |
-| `retrieved_chunks`, `graph_evidence`, `web_search_results` | Evidence, accumulated across attempts, minus what the grader set aside |
-| `searched` | Every search run: `{"source": "library" \| "web", "query", "found"}` |
-| `evidence_verdict` | The grader's last verdict |
-| `search_queries`, `search_query`, `next_source` | The planned queries (and the first one) and the tool chosen for the next attempt |
-| `rejected` | Library source ids and web URLs set aside as off-topic |
-| `retrieval_attempts` | Retries run so far |
-| `follow_ups` | The questions of the research threads the answer model wrote after the marker |
+| `session_id`, `user_id`, `messages`, `question`, `source_ids` | Session context, recent conversation history, current turn's raw message, and attached session source IDs |
+| `retrieved_chunks`, `graph_evidence`, `session_memories` | Evidence accumulated across attempts (minus off-topic sources set aside by the grader) plus session memories |
+| `searched` | Every search run so far: `{"source": "library", "query", "found"}` |
+| `evidence_verdict` | The grader's latest verdict (`sufficient`, `reason`, `action`, `queries`, `drop`) |
+| `search_queries`, `search_query`, `next_source` | Planned queries (and the first one) plus the tool selected for the next attempt |
+| `rejected` | Library source IDs marked off-topic; later searches never bring them back |
+| `retrieval_attempts` | Number of planned retries executed so far |
+| `citations`, `follow_ups`, `contexts` | Kept citations, research-thread questions, and formatted numbered source blocks (for RAGAS). `generate_node` also emits `relations`, `threads`, and `evidence` in its node output |
 
 ### 6. Streaming Events (`services/chat_service.py`)
-The chat endpoint streams Server-Sent Events. Only the `generate` node's tokens are sent as `delta`; grader output stays internal (`_is_answer_token`).
+The chat endpoint streams Server-Sent Events. Only the `generate` node's tokens are emitted as `delta`; grader output stays internal (`_is_answer_token`).
 
 | Event | Sent when | Fields |
 | --- | --- | --- |
 | `status: "step"` | A node starts | `stage` (node name), `step` (label); `source` for searches, plus `query` on a retry |
-| `status: "search"` | A search finishes | `source`, `query` (several queries joined with ` · `), `found` (summed) |
-| `status: "evidence"` | The evidence check finishes | `sufficient` (`null` when skipped), `reason`; `dropped` when sources were set aside; `queries`, `retry: {source, query, attempt, max_attempts}` and a `step` label when searching again |
-| `delta` | Answer tokens | text |
-| `done` | Answer saved | `content`, `citations`, `suggestions`, `research_trace`, `extras` |
+| `status: "search"` | A search finishes | `source`, `query` (multiple queries joined with ` · `), `found` (summed) |
+| `status: "evidence"` | The evidence check finishes | `sufficient` (`null` when skipped), `reason`; `dropped` (count of sources set aside in this round, when > 0); `queries`, `retry: {source, query, attempt, max_attempts}` and a `step` label when searching again |
+| `delta` | Answer tokens (and appended references) | text |
+| `error_code` / `error` | Generation failed with no answer text | `error_code` (`rate_limited \| provider_credits \| provider_quota \| generation_failed`), `error` (user-facing message); reply is not saved |
+| `done` | Answer saved | `message_id`, `content`, `citations`, `suggestions`, `research_trace`, `extras`, optional `session_title` and `session_summary` |
 
-`research_trace` (`{"searches": [...], "retries": n, "verdict": {...}}`) is saved on the assistant message (`chat_messages.research_trace`). The frontend builds its live research timeline from these events (`features/workspace/copilot/researchProgress.ts`) while the answer is being researched. Once the answer is written the timeline folds into one grayed-out line above it ("Searched your library once · 4 results"), rebuilt from the saved trace, that expands back into the steps.
+`research_trace` (`{"searches": [...], "retries": n, "verdict": {...}, "dropped"?: n}`) is saved on `chat_messages.research_trace`. The frontend builds its live research timeline from SSE events (`features/workspace/copilot/researchProgress.ts`) and folds completed traces into a collapsible summary line above the answer ("Searched your library once · 4 results").
 
-`extras` (`{"evidence": {"claims": [{key, citation_index, quote, chunk_index}], } | null, "relations": [...], "threads": [{kind, text, question, concept?}]}`, or null when empty) is saved as `chat_messages.answer_extras`, keeping only evidence for sources the kept answer still cites. Under the answer the chat shows:
-- the passage behind each citation (`copilot/answer/CitationCard.tsx`, `citationPassage.ts`). The answer sits in an outlined card: paragraph, then bullets. Each `[n]` is a circle button. Pointing at a circle, or moving keyboard focus to it, opens its passage card over the answer, right under the line the circle is on and as wide as the text, so it sits next to the sentence it belongs to and nothing in the answer moves. Nothing shows at rest. The pointer can travel from the circle onto the card; leaving both closes it. Pressing a circle keeps its card open until it is pressed again, Esc, or a press elsewhere; pressed from the keyboard, focus goes into the card and Esc returns it to the circle. While open, the circle is filled, its sentence is washed in the accent, and the source lights on the map. The card shows the source, where the passage is, open-source or show-on-map, and the quote: the one saved for that sentence and that source, else the source's quote for the whole answer (labelled "Nearest passage in this source"), else the snippet saved with the citation. A sentence whose key doesn't match exactly reuses a saved claim only if they share at least 60% of their words and the same citation; it never borrows another sentence's quote.
-- the relations, folded into one line ("2 connections on your map") that opens to each relation as concept, labelled arrow, concept, with the model's note or the edge description (`RelationMap.tsx`).
-- Sources, at most 3 with a "more" toggle, with the copy button on the label row.
-- the open threads, on the latest answer only, as plain questions to ask with no heading. A Gap or Tension carries that one word at the end of its row, with its statement as the tooltip and the question's accessible description (`ResearchThreads.tsx`). Older answers without extras show their `suggested_questions` as plain threads.
+`extras` (`{"evidence": {"claims": [{key, citation_index, quote, chunk_index}], "sources"?: {"<n>": {quote, chunk_index}}} | null, "relations": [...], "threads": [{kind, text, question, concept?}]}`, or `null` when empty) is saved as `chat_messages.answer_extras`, keeping only evidence for sources the answer still cites. Under the answer the UI renders:
+- **Citation passage cards** (`copilot/answer/CitationCard.tsx`, `citationPassage.ts`): each `[n]` renders as an interactive circle button. Hovering or focusing opens a passage card positioned beneath that line without shifting layout; clicking pins it open (Esc or click elsewhere closes it), washes the sentence in accent tint, and lights the source on the map. The card shows the source, chunk location, open-source / show-on-map actions, and the quote (exact sentence claim match, else source-level fallback labelled "Nearest passage in this source", else citation snippet; fuzzy sentence alignment requires >= 60% word overlap and the same citation number).
+- **Graph relations** (`RelationMap.tsx`): folded into one expandable line ("2 connections on your map") displaying `source → relationship → target` with the model's note or edge description.
+- **Sources**: up to 3 visible by default with a toggle for the rest, plus a copy-answer button.
+- **Open threads** (`ResearchThreads.tsx`): shown on the latest answer only as clickable follow-up questions; `Gap` and `Tension` items carry a one-word badge with their full statement as tooltip and accessible description. Older messages without `answer_extras` fall back to `suggested_questions`.
 
 ### 7. Settings & Cost
-| Setting | Default | Effect |
+| Setting (`backend/app/core/config.py`) | Default | Effect |
 | --- | --- | --- |
-| `CHAT_EVIDENCE_GRADING` | `True` | Turns the evidence check, refinement and planned searches on or off |
+| `CHAT_EVIDENCE_GRADING` | `True` | Turns the evidence check, refinement, and planned searches on or off |
 | `CHAT_GRADE_FIRST_PASS` | `True` | Grades a first-pass library hit too (one grader call per research turn); off answers it ungraded |
 | `CHAT_MAX_RETRIEVAL_RETRIES` | `2` | Searches the grader may order per message after the first |
 | `CHAT_MAX_SEARCH_QUERIES` | `3` | Queries per planned search |
-| `RAG_MIN_SIMILARITY` / `RAG_STRONG_SIMILARITY` | `0.57` / `0.66` | Similarity band where a chunk also needs keyword coverage, and the bar above which similarity alone is enough. Tuned for `gemini-embedding-001` (re-measure if the model changes) |
-| `RAG_MIN_BAND_COVERAGE` / `RAG_MIN_KEYWORD_OVERLAP` | `0.5` / `0.8` | IDF-weighted keyword coverage needed inside the band, and enough to keep a chunk at any similarity |
+| `RAG_MIN_SIMILARITY` / `RAG_STRONG_SIMILARITY` | `0.57` / `0.66` | Similarity band requiring keyword coverage vs. standalone semantic bar (tuned for `gemini-embedding-001`) |
+| `RAG_MIN_BAND_COVERAGE` / `RAG_MIN_KEYWORD_OVERLAP` | `0.5` / `0.8` | IDF-weighted keyword coverage needed inside the band vs. enough to keep a chunk at any similarity |
+| `RAG_RERANK_ENABLED` / `RAG_RERANK_WEIGHT` | `True` / `0.65` | Enables local cross-encoder reranking (`RAG_RERANK_MODEL`) over the top `RAG_RERANK_CANDIDATES` (20) chunks and sets its blend weight |
 | `RAG_MAX_CHUNKS` / `RAG_MAX_CHUNKS_PER_SOURCE` | `8` / `3` | Library chunk caps |
-| `MAX_RESULTS_PER_SEARCH` | `5` | Web results per search |
+| `CHAT_MAX_ANSWER_LINES` / `CHAT_MAX_OUTPUT_TOKENS` | `300` / `4096` | Streaming line cap (`AnswerLineLimiter`) and LLM max output tokens |
+| `CHAT_SUGGESTION_COUNT` | `3` | Maximum follow-up research threads per answer |
 
-A message makes at most `CHAT_MAX_RETRIEVAL_RETRIES` grading calls (2 by default) in addition to the answer, because grading is skipped once the limit is reached. Grading and answers share the per-user `PIPELINE_LLM_RPM` limit.
+A message makes at most `CHAT_MAX_RETRIEVAL_RETRIES` grading calls (2 by default) in addition to the answer, because grading is skipped once the limit is reached. Grading, answer generation, extraction, and curiosity synthesis share the per-user `PIPELINE_LLM_RPM` limit (default 30/min).
 
-### 8. Limits
-- The first route (library first, web as a fallback) is a fixed rule, not a model decision.
-- The model does not call search tools itself or break the question into sub-questions.
+### 8. Boundaries
+- The first route always starts with library + knowledge graph retrieval, rather than letting an LLM decide whether to skip the library before searching.
+- Tool routing, query deduplication, and retry caps are enforced by the LangGraph control loop rather than open-ended tool calling inside answer generation.
 
-Tests for this pipeline are in `backend/tests/unit/test_research_chat.py`.
+Unit tests for the chat pipeline live in `backend/tests/unit/test_research_chat.py`, `test_answer_extras.py`, `test_answer_limits_suggestions.py`, `test_chunking_citations.py`, and `test_generation_errors.py`.
+
+---
+
+## Knowledge Graph Extraction, Memory & Curiosity
+
+- **Entity & typed relation extraction (`app/graph/engine.py`)**: During source ingestion (and background rebuilds via `POST /knowledge/graph/reextract`), Gemini extracts structured `nodes` (`id`, `label`, `type`, one-sentence `description`) and `edges` (`source`, `target`, `relationship`, short `description`) from the first 2,500 characters of source text. Relationships are strictly constrained to 17 research types (`RESEARCH_RELATIONSHIPS`) with alias normalization (`RELATION_ALIASES`). Entities are resolved per user (`_resolve_nodes`) against existing nodes using normalized keys, plurals, and fuzzy typo matching (`>= 0.85` ratio) so concepts unify across documents. Re-extraction replaces only that document's mentions and relations and deletes orphaned entities.
+- **Curiosity Engine (`app/memory/store.py`)**: `GET /knowledge/memory/curiosity` queries the user's 10 newest ingested sources, 8 latest interactions (`CURIOUS_ABOUT`, `LIKES`, `EXPLORED`), and 12 cross-entity research relationships in parallel, then asks Gemini (10-second timeout) to generate 3–4 concise research starter prompts, falling back to deterministic heuristics if the model times out or is unavailable. Results are cached in memory per user for 3 minutes (`_CACHE_TTL_SECONDS = 180`), keyed by a graph signature hash and invalidated on ingestion, re-extraction, or memory interactions.
+- **Session Memory (`app/services/memory_service.py`)**: After every completed answer, Gemini distills a concise (< 25 words) factual insight (with a truncated fallback), embeds it via Gemini, and stores it in PostgreSQL `session_memories` (`vector(768)`). Future turns retrieve the top 3 nearest memories as non-citable `USER CONTEXT`.

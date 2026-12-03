@@ -1,7 +1,6 @@
 import { useId, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { AnswerRelation } from '@/api/chat';
-import { useTheme } from '@/features/theme';
 import { cn } from '@/lib/utils';
 import type { EntityFocus } from '../../canvas/SourcesDock';
 import { prettyRelation, relationColor } from '../../canvas/graphView';
@@ -33,7 +32,6 @@ interface ConceptLinks {
  * line on what the link means for this answer.
  */
 export function RelationMap({ relations, findConcept, onFocusConcept }: { relations: AnswerRelation[] } & ConceptLinks) {
-  const { theme } = useTheme();
   const [open, setOpen] = useState(false);
   const listId = useId();
   if (relations.length === 0) return null;
@@ -55,7 +53,7 @@ export function RelationMap({ relations, findConcept, onFocusConcept }: { relati
             <RelationRow
               key={r.id}
               relation={r}
-              color={relationColor(r.relationship, theme === 'light')}
+              color={relationColor(r.relationship)}
               findConcept={findConcept}
               onFocusConcept={onFocusConcept}
             />

@@ -245,16 +245,17 @@ async def test_generate_returns_the_source_blocks_as_contexts(monkeypatch):
                     "chunk_index": 0,
                 }
             ],
-            "web_search_results": [
-                {"title": "Blog", "url": "https://blog.example/rag", "snippet": "A RAG explainer."}
-            ],
+            "graph_evidence": {
+                "entities": [{"label": "RAG", "type": "concept", "neighbors": []}],
+                "memories": [],
+            },
         }
     )
 
     assert len(result["contexts"]) == 2
     assert result["contexts"][0].startswith("[1] LIBRARY · RAG paper")
     assert "RAG combines retrieval and generation." in result["contexts"][0]
-    assert result["contexts"][1].startswith("[2] WEB · Blog")
+    assert result["contexts"][1].startswith("[2] KNOWLEDGE GRAPH · Knowledge graph: RAG")
 
 
 # ── test set files ──────────────────────────────────────────────────────────
@@ -277,7 +278,8 @@ def test_testset_accepts_ragas_and_hand_written_rows(tmp_path):
     rows = _load_testset(path)
     assert [r["question"] for r in rows] == ["q1", "q2"]
     assert rows[0]["synthesizer"] == "single_hop"
-    assert rows[1]["reference"] is None and rows[1]["synthesizer"] == "manual"
+    assert rows[1]["reference"] is None
+    assert rows[1]["synthesizer"] == "manual"
 
 
 # ── judge model settings ────────────────────────────────────────────────────

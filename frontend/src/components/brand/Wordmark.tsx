@@ -9,7 +9,7 @@ const SUN_BANDS: Array<[number, number]> = [
 ];
 
 /** The Dusk mark: an orange sun setting through bands of evening haze. Also drawn in public/favicon.svg. */
-export function SunMark({ size = 18, className }: { size?: number; className?: string }) {
+export function SunMark({ size = 18, className }: Readonly<{ size?: number; className?: string }>) {
   // useId's colons would break the url(#…) reference, so keep only safe characters
   const maskId = `dusk-sun-${useId().replace(/[^\w-]/g, '')}`;
   return (
@@ -29,7 +29,7 @@ export function SunMark({ size = 18, className }: { size?: number; className?: s
  * The Dusk name in Geist after the sun mark. The same mark on the visitor page, the workspace and the 404
  * page.
  */
-export default function Wordmark({ className }: { className?: string }) {
+export default function Wordmark({ className }: Readonly<{ className?: string }>) {
   return (
     <span className={cn('flex items-center gap-2', className)}>
       <SunMark />

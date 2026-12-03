@@ -1,5 +1,7 @@
 """User API endpoints."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,8 +17,8 @@ router = APIRouter()
 @router.patch("/me", response_model=dict, dependencies=[Depends(rate_limit_users_update)])
 async def update_me(
     data: UserUpdate,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Update the currently authenticated user."""
     if data.name is not None:

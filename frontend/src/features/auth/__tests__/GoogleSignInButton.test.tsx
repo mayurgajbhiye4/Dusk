@@ -3,7 +3,6 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import GoogleSignInButton from '../GoogleSignInButton';
 import { authApi } from '@/api/auth';
-import { ThemeProvider } from '@/features/theme';
 
 vi.mock('@/api/auth', () => ({
   authApi: { googleConfig: vi.fn() },
@@ -13,9 +12,7 @@ function renderButton(onCredential = vi.fn()) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <ThemeProvider>
-        <GoogleSignInButton onCredential={onCredential} />
-      </ThemeProvider>
+      <GoogleSignInButton onCredential={onCredential} />
     </QueryClientProvider>
   );
 }

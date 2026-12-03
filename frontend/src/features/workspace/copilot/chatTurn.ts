@@ -89,7 +89,7 @@ export function mergeHistory(history: ChatMessage[], unsaved: ChatMessage[], ses
   const lastSavedUser = [...history].reverse().find((m) => m.role === 'user');
   const newUserMessages = local.filter((m) => m.role === 'user' && m.content !== lastSavedUser?.content);
   // An assistant message after the question it answers means the reply was saved after all
-  const answeredByServer = newUserMessages.length === 0 && history[history.length - 1]?.role === 'assistant';
+  const answeredByServer = newUserMessages.length === 0 && history.at(-1)?.role === 'assistant';
   return [...history, ...newUserMessages, ...(answeredByServer ? [] : local.filter((m) => m.role !== 'user'))];
 }
 
@@ -103,8 +103,8 @@ function settle(turn: ActiveTurn, messages: ChatMessage[]): ChatState {
 }
 
 function loseConnection(state: ChatState, turn: ActiveTurn, createdAt: string): ChatState {
-  const assistant = state.messages.find((m) => m.id === turn.assistantId);
-  const messages: ChatMessage[] = assistant
+  const hasAssistant = state.messages.some((m) => m.id === turn.assistantId);
+  const messages: ChatMessage[] = hasAssistant
     ? updateAssistant(state.messages, turn.assistantId, (m) => ({
         ...m,
         content: `${m.content}\n\n*Generation stopped: the connection dropped.*`,

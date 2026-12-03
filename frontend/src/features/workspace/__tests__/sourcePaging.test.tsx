@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, renderHook, waitFor, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import { ThemeProvider } from '@/features/theme';
 import FlowSources, { type FlowRow } from '../flow/FlowSources';
 import SourcesDock from '../canvas/SourcesDock';
 import type { AddSourceApi } from '../canvas/addSourceOptions';
@@ -52,7 +51,7 @@ function client() {
 function wrap(queryClient: QueryClient) {
   return ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
-      <ThemeProvider>{children}</ThemeProvider>
+      {children}
     </QueryClientProvider>
   );
 }
@@ -228,5 +227,104 @@ describe('withoutSource', () => {
     });
     expect(withoutSource(['a', 'b'], 'a')).toEqual(['b']);
     expect(withoutSource(undefined, 'a')).toBeUndefined();
+  });
+});
+
+describe('adding from your library', () => {
+  function renderLibrary(props: Partial<React.ComponentProps<typeof SourcesDock>> = {}) {
+    getCounts.mockResolvedValue({ total: 2, by_kind: { pdf: 0, youtube: 0, github: 0, web: 2, notes: 0 } });
+    listSources.mockResolvedValue([source(1), source(2)]);
+    const onAddToSession = vi.fn();
+    render(
+      <SourcesDock
+        isAuthenticated
+        onSignIn={vi.fn()}
+        pending={[]}
+        sessionSourceIds={new Set(['s2'])}
+        entityCountBySource={new Map()}
+        hoveredSourceId={null}
+        selectedSourceId={null}
+        onHoverSource={vi.fn()}
+        onSelectSource={vi.fn()}
+        focusEntity={null}
+        focusSourceIds={null}
+        onClearEntity={vi.fn()}
+        onAskAboutSource={vi.fn()}
+        addSource={addSourceApi()}
+        onRetryPending={vi.fn()}
+        onDismissPending={vi.fn()}
+        onAddToSession={onAddToSession}
+        {...props}
+      />,
+      { wrapper: wrap(client()) }
+    );
+    return { onAddToSession };
+  }
+
+  it('adds a source that is not in the session yet, and says so of one that is', async () => {
+    const { onAddToSession } = renderLibrary();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Source 1 to this session' }));
+    expect(onAddToSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1' }));
+    expect(screen.queryByRole('button', { name: 'Add Source 2 to this session' })).toBeNull();
+    expect(screen.getByText('In this session')).toBeInTheDocument();
+  });
+
+  it('shows progress while adding', async () => {
+    renderLibrary({ libraryAdd: { status: 'adding', sourceId: 's1' } });
+    const button = await screen.findByRole('button', { name: 'Add Source 1 to this session' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent('Adding…');
+  });
+
+  it('says why adding failed, on the source that failed', async () => {
+    renderLibrary({ libraryAdd: { status: 'error', sourceId: 's1', message: "Couldn't add it to this session. Try again." } });
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't add it to this session");
+  });
+});
+
+describe('sources column: your library', () => {
+  const one: FlowRow[] = [{ id: 's1', sourceId: 's1', kind: 'web', title: 'Source 1', origin: 'example.com' }];
+  function renderColumn(rows: FlowRow[], onOpenLibrary?: () => void) {
+    render(
+      <FlowSources
+        rows={rows}
+        litIds={new Set()}
+        selectedSourceId={null}
+        comparedIds={new Set()}
+        onHoverSource={vi.fn()}
+        onSelectSource={vi.fn()}
+        onToggleCompare={vi.fn()}
+        addSource={addSourceApi()}
+        onOpenLibrary={onOpenLibrary}
+        onRetryPending={vi.fn()}
+        onDismissPending={vi.fn()}
+        sessionId="sess"
+        onSourceRemoved={vi.fn()}
+        wide
+      />,
+      { wrapper: wrap(client()) }
+    );
+  }
+
+  it('offers your library under the empty session, and only when there is one', () => {
+    const onOpenLibrary = vi.fn();
+    renderColumn([], onOpenLibrary);
+    fireEvent.click(screen.getByRole('button', { name: 'Or add from your library' }));
+    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves your library out when signed out', () => {
+    renderColumn([]);
+    expect(screen.queryByRole('button', { name: 'Or add from your library' })).toBeNull();
+  });
+
+  it('offers your library in the add menu', async () => {
+    const onOpenLibrary = vi.fn();
+    renderColumn(one, onOpenLibrary);
+    const trigger = screen.getByRole('button', { name: 'Add a source to this session' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'From your library…' }));
+    expect(onOpenLibrary).toHaveBeenCalledTimes(1);
   });
 });

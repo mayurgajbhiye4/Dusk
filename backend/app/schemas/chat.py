@@ -11,7 +11,6 @@ from app.db.models.chat_message import MessageRole, MessageStatus
 
 class ChatMessageCreate(BaseModel):
     content: str
-    force_web_search: bool = False
 
 
 class CitationRead(BaseModel):

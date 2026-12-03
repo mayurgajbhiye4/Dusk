@@ -111,15 +111,23 @@ export interface RelationCount {
   count: number;
 }
 
-/** One chip per relation type: concept relations by count, then MENTIONS, then the ones about you. */
+function relationRank(rel: string): number {
+  if (isConceptRelation(rel)) return 0;
+  if (rel === 'MENTIONS') return 1;
+  return 2;
+}
+
+/**
+ * One chip per relation type: concept relations by count, then MENTIONS, then the ones about you. `all` counts only
+ * the concept relations, the lines the map draws; mentions aren't drawn there (sources sit beside the map).
+ */
 export function countRelations(links: WorkspaceLink[]): { all: number; types: RelationCount[] } {
   const counts = new Map<string, number>();
   for (const l of links) counts.set(l.relationship, (counts.get(l.relationship) ?? 0) + 1);
-  const rank = (rel: string) => (isConceptRelation(rel) ? 0 : rel === 'MENTIONS' ? 1 : 2);
   const types = Array.from(counts, ([relationship, count]) => ({ relationship, count })).sort(
-    (a, b) => rank(a.relationship) - rank(b.relationship) || b.count - a.count || a.relationship.localeCompare(b.relationship)
+    (a, b) => relationRank(a.relationship) - relationRank(b.relationship) || b.count - a.count || a.relationship.localeCompare(b.relationship)
   );
-  const all = types.reduce((sum, t) => sum + (isPersonalRelationship(t.relationship) ? 0 : t.count), 0);
+  const all = types.reduce((sum, t) => sum + (isConceptRelation(t.relationship) ? t.count : 0), 0);
   return { all, types };
 }
 
@@ -132,7 +140,10 @@ export function nextCompare(
   selected: string | null,
   id: string
 ): { compared: Set<string>; selected: string | null } {
-  const next = new Set(compared.size > 0 ? compared : selected ? [selected] : []);
+  let seed: Iterable<string> = [];
+  if (compared.size > 0) seed = compared;
+  else if (selected) seed = [selected];
+  const next = new Set(seed);
   if (next.has(id)) next.delete(id);
   else next.add(id);
   if (next.size >= 2) return { compared: next, selected: null };
@@ -171,9 +182,13 @@ export function groupEntities(
     byGroup.get(group)!.push(n);
   }
   const rank = (label: string) => (order.includes(label) ? order.indexOf(label) : order.length);
-  return Array.from(byGroup, ([label, members]) => ({ label, nodes: members.sort(byDegree) })).sort(
-    (a, b) => rank(a.label) - rank(b.label) || a.label.localeCompare(b.label)
-  );
+  const grouped = Array.from(byGroup, ([label, members]) => {
+    const sortedMembers = [...members];
+    sortedMembers.sort(byDegree);
+    return { label, nodes: sortedMembers };
+  });
+  grouped.sort((a, b) => rank(a.label) - rank(b.label) || a.label.localeCompare(b.label));
+  return grouped;
 }
 
 /** 'CREATED_BY' → 'created by' */
@@ -187,28 +202,35 @@ export function relationLabel(relationship: string) {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-// Relations come in three colors only: green for agreement, red for opposition, and white (ink in light mode) for
+// Relations come in three colors only: green for agreement, red for opposition, and white for
 // everything else. Structural edges stay a quieter grey. The relation's name is on the line, so color never decides alone.
-const GREEN = { light: '#15803d', dark: '#4ade80' };
-const RED = { light: '#b91c1c', dark: '#f87171' };
-const WHITE = { light: '#334155', dark: '#e4e4e7' };
+const GREEN = '#4ade80';
+const RED = '#f87171';
+const WHITE = '#e4e4e7';
 
-const STRUCTURAL: Record<string, { light: string; dark: string }> = {
-  MENTIONS: { light: '#64748b', dark: '#a1a1aa' },
-  EXTRACTED_FROM: { light: '#94a3b8', dark: '#71717a' },
+const STRUCTURAL: Record<string, string> = {
+  MENTIONS: '#a1a1aa',
+  EXTRACTED_FROM: '#71717a',
 };
 // Read from the relation's words, so relations the extractor names freely still land on the right side
 const OPPOSING = /CONTRADICT|CONTRAST|CONFLICT|OPPOS|CRITIC|REFUT|DISAGREE|DISLIKE|REJECT|UNDERMIN|WEAKEN|COMPETES|AGAINST/;
 const AGREEING = /SUPPORT|AGREE|ENABLE|IMPROVE|STRENGTHEN|CONFIRM|ENDORSE|LIKES|BENEFIT|COMPLEMENT/;
 
+const TONE_HUE = {
+  oppose: RED,
+  agree: GREEN,
+  neutral: WHITE,
+} as const;
+
 /** Whether a relation agrees, opposes, or neither: the one thing about it that color is allowed to say. */
 export function relationTone(relationship: string): 'agree' | 'oppose' | 'neutral' {
   const rel = relationship.toUpperCase();
-  return OPPOSING.test(rel) ? 'oppose' : AGREEING.test(rel) ? 'agree' : 'neutral';
+  if (OPPOSING.test(rel)) return 'oppose';
+  if (AGREEING.test(rel)) return 'agree';
+  return 'neutral';
 }
 
-export function relationColor(relationship: string, isLight: boolean) {
+export function relationColor(relationship: string) {
   const tone = relationTone(relationship);
-  const hue = STRUCTURAL[relationship.toUpperCase()] ?? (tone === 'oppose' ? RED : tone === 'agree' ? GREEN : WHITE);
-  return isLight ? hue.light : hue.dark;
+  return STRUCTURAL[relationship.toUpperCase()] ?? TONE_HUE[tone];
 }

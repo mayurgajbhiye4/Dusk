@@ -1,8 +1,5 @@
-import { Moon, Sun } from 'lucide-react';
 import Wordmark from '@/components/brand/Wordmark';
 import { ArrowCta } from '@/components/ui/arrow-cta';
-import { useTheme } from '@/features/theme';
-import { IconButton } from '@/features/workspace/FloatingBar';
 import { introDelay } from '@/lib/motion';
 import Reveal from './Reveal';
 
@@ -15,10 +12,7 @@ const PAGE_LINKS = [
 const SOURCE_TYPES = ['YouTube videos', 'PDFs', 'GitHub repos', 'Web pages', 'Notes and docs'];
 
 /** The close of the visitor page: a two-line call to action over the last landscape, then the footer. */
-export default function MarketingFooter({ onStart }: { onStart: () => void }) {
-  const { theme, toggleTheme } = useTheme();
-  const isLight = theme === 'light';
-
+export default function MarketingFooter({ onStart }: Readonly<{ onStart: () => void }>) {
   return (
     <div className="flex min-h-[100dvh] flex-col">
       <section aria-labelledby="mk-cta" className="flex flex-1 flex-col items-center justify-center px-4 py-24 text-center sm:px-6">
@@ -56,9 +50,6 @@ export default function MarketingFooter({ onStart }: { onStart: () => void }) {
             <p className="max-w-[300px] text-[14px] leading-relaxed text-[var(--ws-ink-soft)]">
               A research workspace that reads your sources, maps their ideas and answers with citations.
             </p>
-            <IconButton label={isLight ? 'Switch to dark mode' : 'Switch to light mode'} onClick={toggleTheme} className="-ml-2">
-              {isLight ? <Moon size={16} /> : <Sun size={16} />}
-            </IconButton>
           </div>
           <nav aria-label="Footer">
             <h2 className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--ws-ink-faint)]">Dusk</h2>

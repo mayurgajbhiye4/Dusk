@@ -42,10 +42,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error("Failed to initialize database tables", error=str(e))
         raise
 
-    yield
-
-    await engine.dispose()
-    logger.info("Shutting down AI Research Workspace")
+    try:
+        yield
+    finally:
+        await engine.dispose()
+        logger.info("Shutting down AI Research Workspace")
 
 
 app = FastAPI(
@@ -58,8 +59,9 @@ app = FastAPI(
 )
 
 # ---------------------------------------------------------------------------
-# CORS
+# Middleware (CORSMiddleware added last so it runs outermost)
 # ---------------------------------------------------------------------------
+app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
@@ -67,7 +69,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(RequestLoggingMiddleware)
 
 
 # ---------------------------------------------------------------------------

@@ -63,6 +63,19 @@ describe('SessionTabs', () => {
     expect(screen.getByRole('tab', { name: /Beta review.*answering/ })).toBeInTheDocument();
   });
 
+  it('opens the sessions browser from the pinned pill button and highlights it when open', () => {
+    const onOpenBrowser = vi.fn();
+    const { onSelect } = setup({ browserOpen: true, onOpenBrowser });
+    const browserBtn = screen.getByRole('button', { name: 'Sessions browser' });
+    expect(browserBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(browserBtn);
+    expect(onOpenBrowser).toHaveBeenCalledTimes(1);
+
+    // While the browser is open, clicking the previously active tab returns to it
+    fireEvent.click(screen.getByRole('tab', { name: 'Beta review' }));
+    expect(onSelect).toHaveBeenCalledWith(tabs[1]);
+  });
+
   it('moves between tabs with the arrow keys, Home and End, and closes with Delete', () => {
     const { onClose, onSelect } = setup();
     const beta = screen.getByRole('tab', { name: 'Beta review' });

@@ -38,6 +38,7 @@ known-first-party = ["app"]
 quote-style = "double"
 
 [tool.pytest.ini_options]
+pythonpath = ["backend"]
 testpaths = ["backend/tests"]
 asyncio_mode = "auto"
 filterwarnings = [

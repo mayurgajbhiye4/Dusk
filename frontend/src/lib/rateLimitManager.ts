@@ -232,6 +232,43 @@ function isAlertInput(value: unknown): value is RateLimitAlertInput {
   return typeof value === 'object' && value !== null && typeof (value as { scope?: unknown }).scope === 'string';
 }
 
+const ENDPOINT_SCOPES: Array<[string, string]> = [
+  ['/chat', 'chat:stream'],
+  ['/sources', 'sources:ingest'],
+  ['/sessions', 'sessions:create'],
+  ['/knowledge', 'knowledge:curiosity'],
+  ['/auth/login', 'auth:login'],
+  ['/auth/register', 'auth:register'],
+];
+
+function resolveScopeFromMessageOrEndpoint(
+  data: RateLimitErrorBody | undefined,
+  err: RateLimitErrorLike,
+  endpoint: string
+): string {
+  const rawMsg = data?.error?.message || data?.detail || err.message || '';
+  const match = typeof rawMsg === 'string' ? /for\s+([a-zA-Z0-9_:]+)/.exec(rawMsg) : null;
+  if (match?.[1]) return match[1];
+  for (const [fragment, mappedScope] of ENDPOINT_SCOPES) {
+    if (endpoint.includes(fragment)) return mappedScope;
+  }
+  return 'default';
+}
+
+function resolveRetryAfter(details: RateLimitDetails, headers: HeaderMap): number {
+  let retryAfter = details.retry_after;
+  if (typeof retryAfter !== 'number') {
+    const rawHeader = headers['retry-after'];
+    if (rawHeader) {
+      retryAfter = Number.parseInt(rawHeader, 10);
+    }
+  }
+  if (!retryAfter || Number.isNaN(retryAfter) || retryAfter <= 0) {
+    return 30;
+  }
+  return retryAfter;
+}
+
 export function parseRateLimitError(input: unknown): RateLimitAlert | null {
   if (!input || typeof input !== 'object') return null;
   const err = input as RateLimitErrorLike;
@@ -249,43 +286,17 @@ export function parseRateLimitError(input: unknown): RateLimitAlert | null {
 
   // Fallback: match scope from error text or endpoint URL
   if (!scope || scope === 'default') {
-    const rawMsg = data?.error?.message || data?.detail || err.message || '';
-    const match = typeof rawMsg === 'string' && rawMsg.match(/for\s+([a-zA-Z0-9_:]+)/);
-    if (match && match[1]) {
-      scope = match[1];
-    } else if (endpoint.includes('/chat')) {
-      scope = 'chat:stream';
-    } else if (endpoint.includes('/sources')) {
-      scope = 'sources:ingest';
-    } else if (endpoint.includes('/sessions')) {
-      scope = 'sessions:create';
-    } else if (endpoint.includes('/knowledge')) {
-      scope = 'knowledge:curiosity';
-    } else if (endpoint.includes('/auth/login')) {
-      scope = 'auth:login';
-    } else if (endpoint.includes('/auth/register')) {
-      scope = 'auth:register';
-    } else {
-      scope = 'default';
-    }
+    scope = resolveScopeFromMessageOrEndpoint(data, err, endpoint);
   }
 
-  const limit = details.limit || parseInt(headers['x-ratelimit-limit'] || '15', 10);
+  const parsedLimit = headers['x-ratelimit-limit'] ? Number.parseInt(headers['x-ratelimit-limit'], 10) : Number.NaN;
+  const limit = details.limit || (Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 15);
   const windowSeconds = details.window_seconds || 60;
+  const retryAfter = resolveRetryAfter(details, headers);
 
-  // Retry after calculation
-  let retryAfter = details.retry_after;
-  if (typeof retryAfter !== 'number') {
-    const rawHeader = headers['retry-after'];
-    if (rawHeader) {
-      retryAfter = parseInt(rawHeader, 10);
-    }
-  }
-  if (!retryAfter || isNaN(retryAfter) || retryAfter <= 0) {
-    retryAfter = 30; // sensible default
-  }
-
-  const resetTimestamp = details.reset_timestamp || (headers['x-ratelimit-reset'] ? parseInt(headers['x-ratelimit-reset'], 10) : undefined);
+  const parsedReset = headers['x-ratelimit-reset'] ? Number.parseInt(headers['x-ratelimit-reset'], 10) : Number.NaN;
+  const resetTimestamp =
+    details.reset_timestamp || (Number.isFinite(parsedReset) && parsedReset > 0 ? parsedReset : undefined);
   const cfg = SCOPE_CONFIGS[scope] || {
     title: 'RATE LIMIT COOLDOWN ACTIVE',
     message: data?.error?.message || data?.detail || `Maximum ${limit} requests per ${windowSeconds}s reached for '${scope}'.`,
@@ -311,8 +322,8 @@ export function parseRateLimitError(input: unknown): RateLimitAlert | null {
 }
 
 class RateLimitManager {
-  private alerts: Map<string, RateLimitAlert> = new Map();
-  private listeners: Set<Listener> = new Set();
+  private readonly alerts: Map<string, RateLimitAlert> = new Map();
+  private readonly listeners: Set<Listener> = new Set();
   private ticker: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
@@ -334,7 +345,7 @@ class RateLimitManager {
           completedScopes.push(key);
           changed = true;
         } else {
-          alert.secondsLeft -= 1;
+          this.alerts.set(key, { ...alert, secondsLeft: alert.secondsLeft - 1 });
           changed = true;
         }
       });
@@ -349,7 +360,7 @@ class RateLimitManager {
     }, 1000);
   }
 
-  public notify(alertOrError: RateLimitAlertInput | unknown): RateLimitAlert | null {
+  public notify(alertOrError: unknown): RateLimitAlert | null {
     let alert: RateLimitAlert | null;
     if (isAlertInput(alertOrError)) {
       const scope = alertOrError.scope;

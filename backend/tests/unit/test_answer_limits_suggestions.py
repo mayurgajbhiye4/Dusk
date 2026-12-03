@@ -50,7 +50,8 @@ def test_limiter_closes_open_code_fence():
 
 def test_prompt_enforces_short_structured_answers():
     prompt = nodes.RESEARCH_SYSTEM_PROMPT
-    assert "One paragraph" in prompt and "single line" in prompt
+    assert "One paragraph" in prompt
+    assert "single line" in prompt
     assert "no notes or disclaimers" in prompt
     assert "Never draw ASCII art" in prompt
     assert f"a line containing only {nodes.FOLLOW_UPS_MARKER}" in prompt
@@ -141,7 +142,7 @@ def test_suggestions_never_quote_titles_and_stay_short():
     assert build_suggestions("question", long_label, [], [], count=5) == []
 
 
-def test_no_suggestions_for_web_only_answers():
+def test_no_suggestions_without_library_or_graph_evidence():
     assert (
         build_suggestions("latest news on fusion energy", {"entities": []}, [], [], count=3) == []
     )

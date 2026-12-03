@@ -13,11 +13,10 @@ const run = (events: ResearchProgressEvent[]) =>
   events.reduce<ResearchActivityItem[]>((items, event) => applyResearchEvent(items, event), []);
 
 const librarySearch: ResearchProgressEvent = { status: 'step', stage: 'retrieve', source: 'library' };
-const webFallback: ResearchProgressEvent = { status: 'step', stage: 'web_search', source: 'web', query: 'better query' };
 const found = (count: number): ResearchProgressEvent => ({ status: 'search', found: count });
 
 describe('research activity', () => {
-  it('shows a library retry without talking about switching source', () => {
+  it('shows a library retry with a rewritten query', () => {
     const items = run([
       librarySearch,
       found(0),
@@ -32,20 +31,7 @@ describe('research activity', () => {
     expect(items.at(-1)).toMatchObject({ kind: 'retry', label: 'Retrying your library', detail: 'Rewrote the query' });
   });
 
-  it('says the library had nothing when the web replaces it', () => {
-    expect(run([librarySearch, found(0), webFallback]).at(-1)?.label).toBe('Nothing in your library, searching the web');
-  });
-
-  it('says the web is topping up when the library retry found passages', () => {
-    expect(run([librarySearch, found(3), webFallback]).at(-1)?.label).toBe('Topping up from the web');
-  });
-
-  it('labels a web search the user asked for plainly', () => {
-    const forced: ResearchProgressEvent = { status: 'step', stage: 'web_search', source: 'web' };
-    expect(run([librarySearch, found(3), forced]).at(-1)?.label).toBe('Searching the web');
-  });
-
-  it('shows a web search the evidence check picked, split into several queries', () => {
+  it('shows a library retry split into several queries', () => {
     const items = run([
       librarySearch,
       found(2),
@@ -53,15 +39,15 @@ describe('research activity', () => {
       {
         status: 'evidence',
         sufficient: false,
-        reason: 'Needs recent results',
+        reason: 'Needs more detail',
         queries: ['part one', 'part two'],
-        retry: { source: 'web', query: 'part one', attempt: 1, max_attempts: 2 },
+        retry: { source: 'library', query: 'part one', attempt: 1, max_attempts: 2 },
       },
     ]);
     expect(items.at(-1)).toMatchObject({
       kind: 'retry',
-      source: 'web',
-      label: 'Searching the web instead',
+      source: 'library',
+      label: 'Retrying your library',
       detail: 'Split into 2 queries',
     });
   });
@@ -90,22 +76,22 @@ describe('saved research trace', () => {
   const trace = {
     searches: [
       { source: 'library', query: 'attention cost', found: 0 },
-      { source: 'web', query: 'attention quadratic cost', found: 5 },
+      { source: 'library', query: 'attention quadratic cost', found: 5 },
     ],
     retries: 1,
-    verdict: { sufficient: true, reason: 'The web results cover it' },
+    verdict: { sufficient: true, reason: 'The library passages cover it' },
   };
 
   it('replays the searches, the verdict and the write-up as finished steps', () => {
     const items = traceToActivity(trace);
     expect(items.map((i) => i.label)).toEqual([
       'Searched your library and knowledge graph',
-      'Searched the web',
+      'Searched your library again',
       'Evidence was sufficient',
       'Wrote the answer',
     ]);
     expect(items[0]).toMatchObject({ state: 'warn', detail: 'nothing relevant' });
-    expect(items[1]?.detail).toBe('“attention quadratic cost” · 5 pages');
+    expect(items[1]?.detail).toBe('“attention quadratic cost” · 5 relevant passages');
     expect(items.some((i) => i.state === 'active')).toBe(false);
   });
 
@@ -115,7 +101,7 @@ describe('saved research trace', () => {
   });
 
   it('sums the searches into one line', () => {
-    expect(traceSummary(trace)).toBe('Searched library and web twice · 5 results');
+    expect(traceSummary(trace)).toBe('Searched your library twice · 5 results');
     expect(traceSummary({ searches: [{ source: 'library', query: 'q', found: 1 }] })).toBe('Searched your library once · 1 result');
   });
 

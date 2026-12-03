@@ -5,7 +5,7 @@
 fastapi==0.133.*
 starlette>=1.3.1  # CVE-2025-54121, CVE-2025-62727, CVE-2026-48710, CVE-2026-48817, CVE-2026-48818, CVE-2026-54282, CVE-2026-54283
 uvicorn[standard]==0.34.*
-python-multipart==0.0.*
+python-multipart>=0.0.31,<0.1  # CVE-2026-42561, CVE-2026-53537..53540
 sse-starlette==2.2.*
 
 # Database
@@ -21,11 +21,11 @@ pydantic-settings==2.16.*  # >=2.10 needed by langchain-community (via ragas)
 email-validator==2.3.*
 
 # Auth
-PyJWT==2.*  # replaces python-jose (CVE-2026-85394, no fix) and its ecdsa dependency (CVE-2024-23342, no fix)
+PyJWT>=2.15.0,<3  # replaces python-jose (CVE-2026-85394, no fix) and ecdsa (CVE-2024-23342, no fix); CVE-2026-101918, CVE-2026-102270, CVE-2026-102275, CVE-2026-103001, GHSA-pxh4-856f-4h89
 passlib[bcrypt]==1.7.*
 bcrypt==4.2.*
 google-auth==2.*
-requests==2.*  # transport for google-auth token verification
+requests>=2.33.0,<3  # transport for google-auth token verification; CVE-2024-47081, CVE-2026-25645
 
 # AI / LLM
 google-generativeai==0.8.6
@@ -34,13 +34,12 @@ langchain-core==1.8.3  # >=1.8 needed by langchain 1.5 (via ragas)
 langchain-google-genai==4.3.5
 # Evaluation layer (app/evaluation): metrics, synthetic test sets, online monitoring. Pulls in langchain,
 # langchain-community, openai (Gemini's OpenAI-compatible endpoint is the judge), datasets and pandas.
-ragas==0.4.*
+ragas>=0.4.4,<0.5  # CVE-2026-6587
 rapidfuzz==3.*  # ragas testset generation (default transforms) needs it but does not declare it
 # Cross-encoder reranker (app/retrieval/reranker.py); pulls in torch. The Dockerfile installs CPU-only torch first.
 sentence-transformers==6.1.*
 
 # External tools
-tavily-python==0.5.*
 httpx==0.28.*  # also the FastAPI test client
 truststore==0.10.*
 
@@ -50,7 +49,7 @@ trafilatura==2.0.*
 pypdf==7.*  # PDF text (BSD). Not PyMuPDF: it is AGPL, which would cover this hosted backend
 python-docx==1.1.*  # Word .docx text (MIT)
 youtube-transcript-api>=1.0.0
-yt-dlp
+yt-dlp>=2026.7.4  # CVE-2026-50019, CVE-2026-50023, CVE-2026-50574, CVE-2026-55404, GHSA-69qj-pvh9-c5wg
 
 # Utilities
 structlog==25.*
@@ -63,3 +62,18 @@ pytest-cov==7.*
 
 # Linting / formatting (CI runs ruff check and ruff format --check)
 ruff==0.17.*
+
+# Security floors (transitive dependencies)
+aiohttp>=3.14.4,<4  # via instructor/langchain-community: CVE-2026-128124..128128
+cryptography>=50.0.0  # via google-auth: CVE-2026-69247, CVE-2026-69248, CVE-2026-69249
+dnspython>=2.9.2,<3  # via email-validator: CVE-2026-114605, CVE-2026-128089
+filelock>=4.2.1  # via huggingface-hub/torch/datasets: CVE-2026-112907..112913, CVE-2026-112915, CVE-2026-112934..112936, CVE-2026-112938..112940
+langchain-openai>=1.1.14,<2  # via ragas: CVE-2026-41488
+Mako>=1.4.2,<2  # via alembic: CVE-2026-102991
+pillow>=13.0.0  # via ragas: CVE-2026-112398, CVE-2026-128066, CVE-2026-128067
+pyasn1>=0.6.5,<0.7  # via pyasn1-modules (google-auth): CVE-2026-119194..119197
+setuptools>=84.1.0  # via torch: GHSA-xmj3-9gf7-h52w
+soupsieve>=4.0.0  # via beautifulsoup4: CVE-2026-126190..126193
+urllib3>=2.8.0,<3  # via requests/trafilatura/yt-dlp: CVE-2026-97687, CVE-2026-97688, CVE-2026-97689
+# Note: ragas 0.4.4 unconditionally requires diskcache>=5.6.3 (CVE-2025-69872, no upstream fix).
+# Mitigated by non-use: DiskCacheBackend is never instantiated in app/evaluation (cache=None).

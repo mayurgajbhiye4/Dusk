@@ -10,6 +10,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDMixin
 
+CASCADE_DELETE_ORPHAN = "all, delete-orphan"
+
 
 class SourceType(str, enum.Enum):
     pdf = "pdf"
@@ -61,11 +63,11 @@ class Source(Base, UUIDMixin, TimestampMixin):
     # Relationships
     user = relationship("User", back_populates="sources")
     session_sources = relationship(
-        "SessionSource", back_populates="source", cascade="all, delete-orphan"
+        "SessionSource", back_populates="source", cascade=CASCADE_DELETE_ORPHAN
     )
-    chunks = relationship("SourceChunk", back_populates="source", cascade="all, delete-orphan")
+    chunks = relationship("SourceChunk", back_populates="source", cascade=CASCADE_DELETE_ORPHAN)
     message_citations = relationship(
-        "MessageCitation", back_populates="source", cascade="all, delete-orphan"
+        "MessageCitation", back_populates="source", cascade=CASCADE_DELETE_ORPHAN
     )
 
     def __repr__(self) -> str:

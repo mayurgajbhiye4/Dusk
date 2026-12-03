@@ -11,7 +11,8 @@ from urllib.parse import urlparse
 _BLOCKED_HOSTNAMES = (
     "localhost",
     "127.0.0.1",
-    "0.0.0.0",  # noqa: S104 - blocked host name, not a bind address
+    # Blocked host name, not a bind address.
+    "0.0.0.0",  # noqa: S104
     "::1",
     "metadata.google.internal",
 )

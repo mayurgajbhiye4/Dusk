@@ -42,6 +42,10 @@ LEGACY_TABLES = (
     "workspaces",
 )
 
+RESEARCH_SESSIONS_ID = "research_sessions.id"
+NOW_SQL = "now()"
+ON_DELETE_SET_NULL = "SET NULL"
+
 
 def upgrade() -> None:
     # Dropping the column also drops its FK to evidence.
@@ -93,7 +97,7 @@ def downgrade() -> None:
         sa.Column("payload", sa.JSON(), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("id", sa.UUID(), nullable=False),
-        sa.ForeignKeyConstraint(["session_id"], ["research_sessions.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["session_id"], [RESEARCH_SESSIONS_ID], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(op.f("ix_research_events_id"), "research_events", ["id"], unique=False)
@@ -110,16 +114,16 @@ def downgrade() -> None:
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
+            server_default=sa.text(NOW_SQL),
             nullable=False,
         ),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
+            server_default=sa.text(NOW_SQL),
             nullable=False,
         ),
-        sa.ForeignKeyConstraint(["session_id"], ["research_sessions.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["session_id"], [RESEARCH_SESSIONS_ID], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(op.f("ix_research_summaries_id"), "research_summaries", ["id"], unique=False)
@@ -142,17 +146,17 @@ def downgrade() -> None:
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
+            server_default=sa.text(NOW_SQL),
             nullable=False,
         ),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
+            server_default=sa.text(NOW_SQL),
             nullable=False,
         ),
-        sa.ForeignKeyConstraint(["message_id"], ["chat_messages.id"], ondelete="SET NULL"),
-        sa.ForeignKeyConstraint(["session_id"], ["research_sessions.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["message_id"], ["chat_messages.id"], ondelete=ON_DELETE_SET_NULL),
+        sa.ForeignKeyConstraint(["session_id"], [RESEARCH_SESSIONS_ID], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(op.f("ix_agent_runs_id"), "agent_runs", ["id"], unique=False)
@@ -186,17 +190,19 @@ def downgrade() -> None:
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
+            server_default=sa.text(NOW_SQL),
             nullable=False,
         ),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),
-            server_default=sa.text("now()"),
+            server_default=sa.text(NOW_SQL),
             nullable=False,
         ),
-        sa.ForeignKeyConstraint(["session_id"], ["research_sessions.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["source_chunk_id"], ["source_chunks.id"], ondelete="SET NULL"),
+        sa.ForeignKeyConstraint(["session_id"], [RESEARCH_SESSIONS_ID], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["source_chunk_id"], ["source_chunks.id"], ondelete=ON_DELETE_SET_NULL
+        ),
         sa.ForeignKeyConstraint(["source_id"], ["sources.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
@@ -219,7 +225,7 @@ def downgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("id", sa.UUID(), nullable=False),
         sa.ForeignKeyConstraint(["message_id"], ["chat_messages.id"], ondelete="CASCADE"),
-        sa.ForeignKeyConstraint(["session_id"], ["research_sessions.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(["session_id"], [RESEARCH_SESSIONS_ID], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(op.f("ix_web_search_runs_id"), "web_search_runs", ["id"], unique=False)
@@ -237,5 +243,5 @@ def downgrade() -> None:
         "evidence",
         ["evidence_id"],
         ["id"],
-        ondelete="SET NULL",
+        ondelete=ON_DELETE_SET_NULL,
     )

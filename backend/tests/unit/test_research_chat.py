@@ -4,10 +4,8 @@ Tests:
 - Follow-up questions are retrieved together with the previous question
 - Query keyword extraction and relevance filtering of library chunks (semantic, keyword, boosts, diversity)
 - Knowledge graph retrieval wiring and evidence formatting
-- Web search routing (forced, automatic fallback when the library has nothing relevant, disabled without a key)
-- Web search never returns placeholder results to chat
-- Evidence check: grading, query rewriting, source switching, retry limits, grader tokens never streamed
-- generate_node: evidence ordering (library -> graph -> web), no source-coverage notes, strict citation
+- Evidence check: grading, query rewriting, off-topic source filtering, retry limits, grader tokens never streamed
+- generate_node: evidence ordering (library -> graph), no source-coverage notes, strict citation
   detection, follow-up questions split off the answer
 - Reference list built from citations, citation normalisation, history merging, mode-less sessions
 """
@@ -28,7 +26,6 @@ from app.services.chat_service import (
     format_citations,
     merge_consecutive_turns,
 )
-from app.tools.web_search import WebSearchTool
 
 
 # ---------------------------------------------------------------------------
@@ -244,110 +241,8 @@ async def test_graph_retrieval_uses_user_scoped_engine(monkeypatch):
     assert calls["sources"][1] == "user-1"
 
 
-# ---------------------------------------------------------------------------
-# Web search routing
-# ---------------------------------------------------------------------------
 def _state(text: str, **extra):
     return {"messages": [HumanMessage(content=text)], **extra}
-
-
-def test_no_web_search_without_provider_key(monkeypatch):
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "")
-    assert (
-        nodes.should_search_web(
-            _state("latest results on protein folding models", needs_web_search=True)
-        )
-        == "generate"
-    )
-
-
-def test_forced_web_search(monkeypatch):
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
-    state = _state("hi", needs_web_search=True, retrieved_chunks=[{"content": "x"}])
-    assert nodes.should_search_web(state) == "web_search"
-
-
-def test_library_miss_waits_for_the_library_retry_before_the_web(monkeypatch):
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
-    state = _state(
-        "what changed in the latest transformer architectures",
-        retrieved_chunks=[],
-        graph_evidence=GRAPH_EVIDENCE,
-    )
-    assert nodes.should_search_web(state) == "generate"
-
-
-def test_no_auto_web_search_for_small_talk_or_grounded_answers(monkeypatch):
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
-    assert nodes.should_search_web(_state("thanks!", retrieved_chunks=[])) == "generate"
-    grounded = _state(
-        "summarize the key findings of this paper", retrieved_chunks=[{"content": "x"}]
-    )
-    assert nodes.should_search_web(grounded) == "generate"
-
-
-async def test_chat_web_search_never_returns_placeholders(monkeypatch):
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "")
-    assert await WebSearchTool().search("anything", allow_fallback=False) == []
-    assert (await nodes.web_search_node(_state("latest research on sparse attention")))[
-        "web_search_results"
-    ] == []
-
-
-async def test_web_search_node_requests_advanced_depth(monkeypatch):
-    captured = {}
-
-    async def fake_search(self, **kwargs):
-        captured.update(kwargs)
-        return [
-            {"title": "A", "url": "https://a.dev", "snippet": "text"},
-            {"title": "B", "url": "", "snippet": "x"},
-        ]
-
-    monkeypatch.setattr(WebSearchTool, "search", fake_search)
-    result = await nodes.web_search_node(_state("latest research on sparse attention"))
-    assert captured["search_depth"] == "advanced"
-    assert captured["allow_fallback"] is False
-    assert [r["url"] for r in result["web_search_results"]] == ["https://a.dev"]
-    assert result["searched"] == [
-        {"source": "web", "query": "latest research on sparse attention", "found": 1}
-    ]
-
-
-async def test_web_retry_uses_rewritten_query_and_keeps_earlier_results(monkeypatch):
-    captured = {}
-
-    async def fake_search(self, **kwargs):
-        captured.update(kwargs)
-        return [
-            {"title": "A", "url": "https://a.dev", "snippet": "dup"},
-            {"title": "C", "url": "https://c.dev", "snippet": "new"},
-        ]
-
-    monkeypatch.setattr(WebSearchTool, "search", fake_search)
-    state = _state(
-        "what about its limitations?",
-        search_query="sparse attention limitations long context",
-        web_search_results=[{"title": "A", "url": "https://a.dev", "snippet": "old"}],
-        searched=[{"source": "library", "query": "q", "found": 0}],
-    )
-    result = await nodes.web_search_node(state)
-    assert captured["query"] == "sparse attention limitations long context"
-    assert [(r["url"], r["snippet"]) for r in result["web_search_results"]] == [
-        ("https://a.dev", "old"),
-        ("https://c.dev", "new"),
-    ]
-    assert [s["source"] for s in result["searched"]] == ["library", "web"]
-
-
-def test_retry_goes_straight_to_evidence_check(monkeypatch):
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
-    state = _state(
-        "what changed in the latest transformer architectures",
-        retrieved_chunks=[],
-        retrieval_attempts=1,
-    )
-    assert nodes.should_search_web(state) == "generate"
 
 
 def test_merge_chunks_dedupes_and_reranks():
@@ -375,13 +270,13 @@ class FakeGrader:
 
 def test_parse_verdict():
     reply = (
-        '```json\n{"sufficient": false, "reason": "Off topic", "action": "web",'
+        '```json\n{"sufficient": false, "reason": "Off topic", "action": "library",'
         ' "queries": ["a", "A", " b ", "c", "d"], "drop": [2, "3", "x"]}\n```'
     )
     assert nodes.parse_verdict(reply) == {
         "sufficient": False,
         "reason": "Off topic",
-        "action": "web",
+        "action": "library",
         "queries": ["a", "b", "c"],
         "drop": [2, 3],
     }
@@ -389,7 +284,7 @@ def test_parse_verdict():
     assert nodes.parse_verdict('{"sufficient": "maybe"}') is None
     # Sufficient always answers, whatever action came with it
     assert (
-        nodes.parse_verdict('{"sufficient": true, "action": "web", "queries": ["x"]}')["action"]
+        nodes.parse_verdict('{"sufficient": true, "action": "library", "queries": ["x"]}')["action"]
         == "answer"
     )
 
@@ -407,15 +302,12 @@ def test_plan_queries_never_repeat_a_search_on_the_same_source():
     state = _state("q", searched=[{"source": "library", "query": "q"}])
     assert nodes.plan_queries(state, {"queries": ["better q", "Q"]}, "library") == ["better q"]
     assert nodes.plan_queries(state, {"queries": ["Q"]}, "library") == []
-    assert nodes.plan_queries(state, {"queries": ["Q"]}, "web") == ["Q"]
     # No queries written: the question itself, unless it already ran there
     assert nodes.plan_queries(state, {"queries": []}, "library") == []
-    assert nodes.plan_queries(state, {"queries": []}, "web") == ["q"]
 
 
 async def test_library_miss_retries_the_library_with_a_rewritten_query(monkeypatch):
     limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
     grader = FakeGrader(
         '{"sufficient": false, "reason": "Only tangential", "query": "RAG evaluation benchmarks 2026"}'
     )
@@ -442,8 +334,7 @@ async def test_library_miss_retries_the_library_with_a_rewritten_query(monkeypat
     assert config["tags"] == [nodes.GRADER_TAG]
 
 
-async def test_web_tops_up_once_when_the_retry_budget_runs_out(monkeypatch):
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
+async def test_exhausted_retry_budget_goes_straight_to_generate(monkeypatch):
     monkeypatch.setattr(settings, "CHAT_MAX_RETRIEVAL_RETRIES", 1)
     question = "which benchmarks evaluate retrieval augmented generation?"
     library_search = {"source": "library", "query": "rewritten", "found": 1}
@@ -453,23 +344,17 @@ async def test_web_tops_up_once_when_the_retry_budget_runs_out(monkeypatch):
         question, retrieved_chunks=chunks, retrieval_attempts=1, searched=[library_search]
     )
     assert (
-        nodes.route_after_evaluation(await nodes.evaluate_evidence_node(after_retry))
-        == "web_search"
+        nodes.route_after_evaluation(await nodes.evaluate_evidence_node(after_retry)) == "generate"
     )
-
-    web_search = {"source": "web", "query": "rewritten", "found": 3}
-    after_web = {**after_retry, "searched": [library_search, web_search]}
-    assert nodes.route_after_evaluation(await nodes.evaluate_evidence_node(after_web)) == "generate"
 
 
 async def test_first_pass_library_hit_is_answered_ungraded_when_first_pass_grading_is_off(
     monkeypatch,
 ):
     limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
     monkeypatch.setattr(settings, "CHAT_GRADE_FIRST_PASS", False)
     grader = FakeGrader(
-        '{"sufficient": false, "reason": "Partial", "action": "web", "queries": ["better query"]}'
+        '{"sufficient": false, "reason": "Partial", "action": "library", "queries": ["better query"]}'
     )
     monkeypatch.setattr(nodes, "grader_llm", grader)
     state = _state(
@@ -487,7 +372,6 @@ async def test_first_pass_library_hit_is_answered_ungraded_when_first_pass_gradi
 
 async def test_sufficient_evidence_or_no_retries_left_goes_to_generate(monkeypatch):
     limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "")
     grader = FakeGrader('{"sufficient": true, "reason": "Direct answer", "query": ""}')
     monkeypatch.setattr(nodes, "grader_llm", grader)
     question = "which benchmarks evaluate retrieval augmented generation?"
@@ -516,12 +400,9 @@ async def test_grader_failure_answers_with_current_evidence(monkeypatch):
             raise RuntimeError("429 RESOURCE_EXHAUSTED")
 
     limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "")
     monkeypatch.setattr(nodes, "grader_llm", BrokenGrader())
     state = _state("which benchmarks evaluate retrieval augmented generation?")
     assert nodes.route_after_evaluation(await nodes.evaluate_evidence_node(state)) == "generate"
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
-    assert nodes.route_after_evaluation(await nodes.evaluate_evidence_node(state)) == "web_search"
 
 
 QUESTION = "which benchmarks evaluate retrieval augmented generation?"
@@ -529,7 +410,6 @@ QUESTION = "which benchmarks evaluate retrieval augmented generation?"
 
 async def test_first_pass_library_hit_is_graded(monkeypatch):
     limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
     grader = FakeGrader(
         '{"sufficient": true, "reason": "Direct answer", "action": "answer", "queries": [], "drop": []}'
     )
@@ -543,34 +423,10 @@ async def test_first_pass_library_hit_is_graded(monkeypatch):
     assert result["evidence_verdict"]["sufficient"] is True
 
 
-async def test_grader_can_pick_the_web_with_its_own_queries(monkeypatch):
+async def test_unknown_action_falls_back_to_library_and_stops_on_repeat(monkeypatch):
     limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
     grader = FakeGrader(
-        '{"sufficient": false, "reason": "Needs recent results", "action": "web",'
-        ' "queries": ["RAG benchmarks 2026", "RAGAS evaluation metrics"]}'
-    )
-    monkeypatch.setattr(nodes, "grader_llm", grader)
-    state = _state(
-        QUESTION,
-        retrieved_chunks=[_chunk("c1", "s1", "RAG overview", 0.7)],
-        searched=[{"source": "library", "query": QUESTION, "found": 1}],
-    )
-
-    result = await nodes.evaluate_evidence_node(state)
-
-    assert nodes.route_after_evaluation({**state, **result}) == "web_search"
-    assert result["search_queries"] == ["RAG benchmarks 2026", "RAGAS evaluation metrics"]
-    assert result["search_query"] == "RAG benchmarks 2026"
-    assert result["retrieval_attempts"] == 1
-    assert "- web: live web search" in grader.calls[0][0][0].content
-
-
-async def test_web_choice_without_a_provider_falls_back_to_the_library(monkeypatch):
-    limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "")
-    grader = FakeGrader(
-        '{"sufficient": false, "reason": "x", "action": "web", "queries": ["RAG benchmarks"]}'
+        '{"sufficient": false, "reason": "x", "action": "library", "queries": ["RAG benchmarks"]}'
     )
     monkeypatch.setattr(nodes, "grader_llm", grader)
     state = _state(
@@ -582,9 +438,8 @@ async def test_web_choice_without_a_provider_falls_back_to_the_library(monkeypat
     result = await nodes.evaluate_evidence_node(state)
     assert result["next_source"] == "library"
     assert result["search_queries"] == ["RAG benchmarks"]
-    assert "- web:" not in grader.calls[0][0][0].content
 
-    # Nothing new to run anywhere: answer with what there is
+    # Nothing new to run: answer with what there is
     repeat = {
         **state,
         "searched": [
@@ -597,10 +452,9 @@ async def test_web_choice_without_a_provider_falls_back_to_the_library(monkeypat
 
 async def test_grader_drops_off_topic_sources_and_they_never_come_back(monkeypatch):
     limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
-    # Sources as numbered for the grader: [1] s1, [2] s2 (library), [3] web page
+    # Sources as numbered for the grader: [1] s1, [2] s2 (library)
     grader = FakeGrader(
-        '{"sufficient": true, "reason": "s1 answers it", "action": "answer", "drop": [2, 3, 9]}'
+        '{"sufficient": true, "reason": "s1 answers it", "action": "answer", "drop": [2, 9]}'
     )
     monkeypatch.setattr(nodes, "grader_llm", grader)
     state = _state(
@@ -609,14 +463,12 @@ async def test_grader_drops_off_topic_sources_and_they_never_come_back(monkeypat
             _chunk("c1", "s1", "RAG benchmarks", 0.8, score=0.8),
             _chunk("c2", "s2", "Sourdough recipes", 0.6, title="Bread", score=0.6),
         ],
-        web_search_results=[{"title": "W", "url": "https://w.dev", "snippet": "unrelated"}],
     )
 
     result = await nodes.evaluate_evidence_node(state)
 
     assert [c["id"] for c in result["retrieved_chunks"]] == ["c1"]
-    assert result["web_search_results"] == []
-    assert sorted(result["rejected"]) == ["https://w.dev", "s2"]
+    assert result["rejected"] == ["s2"]
     assert nodes.route_after_evaluation({**state, **result}) == "generate"
 
     # A later search doesn't bring dropped sources back
@@ -630,7 +482,6 @@ async def test_grader_drops_off_topic_sources_and_they_never_come_back(monkeypat
 
 async def test_dropping_every_source_never_answers_from_nothing(monkeypatch):
     limiter_backend.reset()
-    monkeypatch.setattr(settings, "TAVILY_API_KEY", "key")
     monkeypatch.setattr(
         nodes, "grader_llm", FakeGrader('{"sufficient": true, "reason": "ok", "drop": [1]}')
     )
@@ -640,35 +491,6 @@ async def test_dropping_every_source_never_answers_from_nothing(monkeypatch):
 
     assert "retrieved_chunks" not in result  # Contradictory verdict: the evidence is kept
     assert nodes.route_after_evaluation({**state, **result}) == "generate"
-
-
-async def test_web_search_skips_pages_set_aside_earlier(monkeypatch):
-    async def fake_search(self, **kwargs):
-        return [
-            {"title": "A", "url": "https://a.dev", "snippet": "a"},
-            {"title": "B", "url": "https://b.dev", "snippet": "b"},
-        ]
-
-    monkeypatch.setattr(WebSearchTool, "search", fake_search)
-    result = await nodes.web_search_node(_state(QUESTION, rejected=["https://a.dev"]))
-    assert [r["url"] for r in result["web_search_results"]] == ["https://b.dev"]
-
-
-async def test_web_search_runs_every_planned_query(monkeypatch):
-    queries = []
-
-    async def fake_search(self, **kwargs):
-        queries.append(kwargs["query"])
-        return [{"title": kwargs["query"], "url": f"https://{len(queries)}.dev", "snippet": "s"}]
-
-    monkeypatch.setattr(WebSearchTool, "search", fake_search)
-    result = await nodes.web_search_node(_state(QUESTION, search_queries=["part one", "part two"]))
-    assert sorted(queries) == ["part one", "part two"]
-    assert len(result["web_search_results"]) == 2
-    assert [(s["query"], s["found"]) for s in result["searched"]] == [
-        ("part one", 1),
-        ("part two", 1),
-    ]
 
 
 async def test_retrieve_runs_every_planned_query(monkeypatch):
@@ -714,16 +536,16 @@ async def test_generate_mentions_rewritten_searches(monkeypatch):
         {
             "user_id": "u",
             "messages": [HumanMessage(content="which benchmarks evaluate RAG?")],
-            "web_search_results": [{"title": "Bench", "url": "https://b.dev", "snippet": "..."}],
+            "retrieved_chunks": [_chunk("c1", "s1", "Benchmarks include X.", 0.8, title="Bench")],
             "retrieval_attempts": 1,
             "searched": [
                 {"source": "library", "query": "which benchmarks evaluate RAG?"},
-                {"source": "web", "query": "RAG evaluation benchmarks"},
+                {"source": "library", "query": "RAG evaluation benchmarks"},
             ],
         }
     )
     assert (
-        'searched again. Searches run: library "which benchmarks evaluate RAG?"; web "RAG evaluation benchmarks"'
+        'searched again. Searches run: library "which benchmarks evaluate RAG?"; library "RAG evaluation benchmarks"'
         in fake.calls[0][0].content
     )
 
@@ -751,7 +573,7 @@ class FakeLLM:
         return AIMessage(content=self.reply)
 
 
-def test_numbered_sources_order_library_graph_web():
+def test_numbered_sources_order_library_then_graph():
     chunks = [
         _chunk(
             "c1",
@@ -762,18 +584,14 @@ def test_numbered_sources_order_library_graph_web():
             retrieved_via="library",
         )
     ]
-    web = [{"title": "Survey", "url": "https://example.org/survey", "snippet": "A survey."}]
-    sources = nodes.build_numbered_sources(chunks, GRAPH_EVIDENCE, web)
-    assert [s["kind"] for s in sources] == ["library", "graph", "web"]
+    sources = nodes.build_numbered_sources(chunks, GRAPH_EVIDENCE)
+    assert [s["kind"] for s in sources] == ["library", "graph"]
     assert sources[1]["source_title"] == "Knowledge graph: Attention"
-    assert sources[2]["canonical_uri"] == "https://example.org/survey"
 
 
-async def test_generate_cites_library_graph_and_web(monkeypatch):
+async def test_generate_cites_library_and_graph(monkeypatch):
     limiter_backend.reset()
-    fake = FakeLLM(
-        "RAG grounds answers [1]. Attention links the papers [2]. A survey extends it [3]."
-    )
+    fake = FakeLLM("RAG grounds answers [1]. Attention links the papers [2].")
     monkeypatch.setattr(nodes, "llm", fake)
 
     history = [
@@ -788,13 +606,6 @@ async def test_generate_cites_library_graph_and_web(monkeypatch):
             _chunk("c1", "s1", "RAG combines retrieval and generation.", 0.8, title="RAG paper")
         ],
         "graph_evidence": GRAPH_EVIDENCE,
-        "web_search_results": [
-            {
-                "title": "New RAG survey",
-                "url": "https://example.org/survey",
-                "snippet": "A 2026 survey.",
-            }
-        ],
     }
 
     result = await nodes.generate_node(state)
@@ -804,8 +615,8 @@ async def test_generate_cites_library_graph_and_web(monkeypatch):
     assert "ANSWER FORMAT (follow exactly)" in system.content
     assert "[1] LIBRARY · RAG paper" in system.content
     assert "[2] KNOWLEDGE GRAPH · Knowledge graph: Attention" in system.content
-    assert "[3] WEB · New RAG survey · https://example.org/survey" in system.content
-    assert "USER CONTEXT" in system.content and "User explored: 'LLMs'" in system.content
+    assert "USER CONTEXT" in system.content
+    assert "User explored: 'LLMs'" in system.content
     assert "Nothing in the user's library was relevant" not in system.content
     assert fake.calls[0][1:] == history
 
@@ -813,12 +624,10 @@ async def test_generate_cites_library_graph_and_web(monkeypatch):
     assert [(c["citation_index"], c["source_type"]) for c in citations] == [
         (1, "document"),
         (2, "graph"),
-        (3, "web"),
     ]
-    assert citations[2]["canonical_uri"] == "https://example.org/survey"
 
 
-async def test_generate_web_only_adds_no_note_and_strict_citations(monkeypatch):
+async def test_generate_without_markers_keeps_no_citations(monkeypatch):
     limiter_backend.reset()
     fake = FakeLLM("Background only, no markers.")
     monkeypatch.setattr(nodes, "llm", fake)
@@ -827,14 +636,10 @@ async def test_generate_web_only_adds_no_note_and_strict_citations(monkeypatch):
         {
             "user_id": "u",
             "messages": [HumanMessage(content="latest results on protein folding")],
-            "web_search_results": [
-                {"title": "Folding news", "url": "https://news.example/fold", "snippet": "..."}
-            ],
+            "retrieved_chunks": [_chunk("c1", "s1", "Protein folding note.", 0.8, title="Notes")],
         }
     )
 
-    # The answer no longer opens with a note about which sources were (not) used
-    assert "Nothing in the user's library was relevant" not in fake.calls[0][0].content
     # No [n] markers in the answer -> nothing is attributed to sources that weren't cited
     assert result["citations"] == []
 
@@ -848,10 +653,7 @@ async def test_generate_without_any_evidence_adds_no_context_note(monkeypatch):
         {"user_id": "u", "messages": [HumanMessage(content="hello there")]}
     )
 
-    assert (
-        "No library sources, knowledge graph facts, or web results were found"
-        in fake.calls[0][0].content
-    )
+    assert "No library sources or knowledge graph facts were found" in fake.calls[0][0].content
     assert result["citations"] == []
 
 

@@ -15,8 +15,8 @@ export function useStarterQuestions(enabled: boolean) {
     queryKey: ['curiosity'],
     queryFn: () => knowledgeApi.getCuriosity(),
     enabled,
-    staleTime: 45 * 1000,
-    gcTime: 10 * 60 * 1000,
+    staleTime: 30 * 60 * 1000,
+    gcTime: 60 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
   const refresh = useMutation({

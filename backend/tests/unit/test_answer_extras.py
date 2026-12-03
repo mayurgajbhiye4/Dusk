@@ -268,3 +268,59 @@ async def test_generate_returns_extras(monkeypatch):
     ]
     assert result["follow_ups"] == ["Which retriever works best?"]
     assert result["evidence"]["claims"][0]["chunk_index"] == 2
+    assert result["session_title"] is None
+
+
+def test_extract_session_title_parses_and_does_not_leak_into_threads():
+    text = (
+        f"Answer [1].\n{nodes.FOLLOW_UPS_MARKER}\n"
+        'TITLE | "RAG Retrieval Basics"\n'
+        "GAP | Missing benchmarks | Which retriever wins on recall?\n"
+    )
+    answer, relations, threads = nodes.split_answer_extras(text, RELATIONS)
+    assert answer == "Answer [1]."
+    assert relations == []
+    assert len(threads) == 1
+    assert threads[0]["question"] == "Which retriever wins on recall?"
+    assert nodes.extract_session_title(text) == "RAG Retrieval Basics"
+
+
+async def test_generate_emits_inline_session_title_on_first_turn(monkeypatch):
+    limiter_backend.reset()
+    seen_system_prompts: list[str] = []
+
+    class FakeLLM:
+        async def ainvoke(self, messages):
+            from langchain_core.messages import AIMessage
+
+            seen_system_prompts.append(str(messages[0].content))
+            return AIMessage(
+                content=(
+                    f"Retrieval runs before generation [1].\n{nodes.FOLLOW_UPS_MARKER}\n"
+                    "TITLE | RAG Pipeline Architecture\n"
+                    "GAP | No latency numbers | How fast is retrieval?\n"
+                )
+            )
+
+    monkeypatch.setattr(nodes, "llm", FakeLLM())
+    result = await nodes.generate_node(
+        {
+            "user_id": "u",
+            "needs_session_title": True,
+            "messages": [HumanMessage(content="What is RAG?")],
+            "retrieved_chunks": [],
+        }
+    )
+    assert "FIRST TURN TITLE:" in seen_system_prompts[0]
+    assert result["session_title"] == "RAG Pipeline Architecture"
+    assert result["follow_ups"] == ["How fast is retrieval?"]
+
+
+def test_is_default_session_title_respects_custom_title():
+    from app.services.session_service import is_default_session_title
+
+    assert is_default_session_title(None) is True
+    assert is_default_session_title("New Session") is True
+    assert is_default_session_title("Research Session") is True
+    assert is_default_session_title("Truncated title...") is True
+    assert is_default_session_title("RAG Pipeline Architecture", "What is RAG?") is False

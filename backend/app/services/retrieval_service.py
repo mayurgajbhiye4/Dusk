@@ -2,6 +2,7 @@
 Retrieval service — handles vector search, deduplication, and context packing.
 """
 
+import asyncio
 from uuid import UUID
 
 from sqlalchemy import select
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.rate_limit import enforce_pipeline_rate_limit
-from app.db.models.source import Source
+from app.db.models.source import Source, SourceStatus
 from app.db.models.source_chunk import SourceChunk
 from app.graph.engine import graph_engine
 from app.retrieval.reranker import reranker
@@ -56,7 +57,7 @@ class RetrievalService:
             select(SourceChunk, Source)
             .join(Source, SourceChunk.source_id == Source.id)
             .where(Source.user_id == workspace_id)
-            .where(Source.status == "indexed")
+            .where(Source.status == SourceStatus.indexed)
             .order_by(SourceChunk.embedding.cosine_distance(query_vector))
             .limit(top_k * 2)  # Fetch more to allow for deduplication
         )
@@ -94,8 +95,8 @@ class RetrievalService:
                     break
 
         # 3.5. Perform Graph Search (Hybrid)
-        graph_entities = graph_engine.get_related_entities(
-            query=query, user_id=str(workspace_id), limit=top_k
+        graph_entities = await asyncio.to_thread(
+            graph_engine.get_related_entities, user_id=str(workspace_id), limit=top_k
         )
         for entity in graph_entities:
             # Add graph nodes as synthetic context chunks
@@ -113,7 +114,9 @@ class RetrievalService:
 
         # 3.6. Semantic Reranking
         docs_for_reranking = [chunk.model_dump() for chunk in context_chunks]
-        reranked_docs = reranker.rerank(query, docs_for_reranking, top_k=top_k)
+        reranked_docs = await asyncio.to_thread(
+            reranker.rerank, query, docs_for_reranking, top_k=top_k
+        )
 
         # Convert back to ContextChunk
         reranked_chunks = [
@@ -130,6 +133,7 @@ class RetrievalService:
 
         # 4. Context Packing
         packed_text = ""
+        packed_chunks: list[ContextChunk] = []
         total_tokens = 0
 
         for i, ctx in enumerate(reranked_chunks):
@@ -142,12 +146,11 @@ class RetrievalService:
 
             packed_text += f"\n\n--- Source [{i + 1}]: {ctx.title} ({ctx.source_type}) ---\n"
             packed_text += ctx.content
+            packed_chunks.append(ctx)
             total_tokens += chunk_tokens
 
         return RetrievalResult(
-            chunks=reranked_chunks[
-                : len(packed_text.split("--- Source")) - 1
-            ],  # Match packed count
+            chunks=packed_chunks,
             packed_context=packed_text.strip(),
             total_tokens=total_tokens,
         )

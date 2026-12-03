@@ -92,6 +92,20 @@ def test_sliding_window_expiration():
     assert remaining == 1
 
 
+def test_sliding_window_cleanup_preserves_long_window_entries():
+    limiter = SlidingWindowLimiter()
+    key = "user:1:knowledge:reextract"
+    now = time.time()
+    # Record two requests in a 3600s window, then simulate 600s passing (> 300s default cleanup)
+    limiter.check_and_record(key, limit=2, window=3600)
+    limiter.check_and_record(key, limit=2, window=3600)
+    limiter._cleanup_locked(now + 600.0)
+    assert len(limiter._history.get(key, [])) == 2
+    # After the full 3600s window elapses, cleanup purges the stale key
+    limiter._cleanup_locked(now + 3601.0)
+    assert key not in limiter._history
+
+
 # ---------------------------------------------------------------------------
 # 2. Client Identification Tests
 # ---------------------------------------------------------------------------

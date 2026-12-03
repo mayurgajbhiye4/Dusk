@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { authApi } from '@/api/auth';
@@ -15,22 +16,24 @@ export function useAuth() {
     retry: false, // Don't retry on 401s
   });
 
-  // Signing in happens in the auth dialog over the current page, so success only stores the token; the page
-  // the person was on stays put and re-renders as signed in.
+  // After signing in, always land on `/` (All Sessions grid) instead of staying on a previously opened session URL.
+  const handleAuthSuccess = (data: { access_token: string }) => {
+    localStorage.setItem('airw_token', data.access_token);
+    queryClient.removeQueries({
+      predicate: (query) => !(query.queryKey[0] === 'auth' && query.queryKey[1] === 'google-config'),
+    });
+    void navigate('/', { replace: true });
+    void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+  };
+
   const loginMutation = useMutation({
     mutationFn: authApi.login,
-    onSuccess: (data) => {
-      localStorage.setItem('airw_token', data.access_token);
-      queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-    },
+    onSuccess: handleAuthSuccess,
   });
 
   const googleLoginMutation = useMutation({
     mutationFn: authApi.googleLogin,
-    onSuccess: (data) => {
-      localStorage.setItem('airw_token', data.access_token);
-      queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-    },
+    onSuccess: handleAuthSuccess,
   });
 
   // Registering returns the new user, not a token; the auth dialog logs in with the same details next
@@ -43,9 +46,18 @@ export function useAuth() {
     onSettled: () => {
       localStorage.removeItem('airw_token');
       queryClient.clear();
-      navigate('/');
+      void navigate('/');
     },
   });
+
+  const resetLogin = loginMutation.reset;
+  const resetGoogleLogin = googleLoginMutation.reset;
+  const resetRegister = registerMutation.reset;
+  const resetErrors = useCallback(() => {
+    resetLogin();
+    resetGoogleLogin();
+    resetRegister();
+  }, [resetLogin, resetGoogleLogin, resetRegister]);
 
   return {
     user,
@@ -60,6 +72,7 @@ export function useAuth() {
     register: registerMutation.mutateAsync,
     isRegistering: registerMutation.isPending,
     registerError: registerMutation.error,
+    resetErrors,
     logout: logoutMutation.mutate,
   };
 }

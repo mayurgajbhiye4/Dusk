@@ -13,7 +13,7 @@ interface FeatureBlockProps {
 }
 
 /** One product feature: a large heading at the left, its copy at the right, then a picture of it in the app. */
-export default function FeatureBlock({ label, title, body, visualLabel, visual }: FeatureBlockProps) {
+export default function FeatureBlock({ label, title, body, visualLabel, visual }: Readonly<FeatureBlockProps>) {
   return (
     <section className="flex flex-col">
       <Reveal stagger className="grid gap-5 md:grid-cols-2 md:gap-12">

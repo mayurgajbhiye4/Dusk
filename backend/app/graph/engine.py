@@ -1,7 +1,8 @@
 import os
 import re
 import time
-from typing import Any
+from difflib import SequenceMatcher
+from typing import Any, NamedTuple
 
 from dotenv import load_dotenv
 from langchain_core.prompts import PromptTemplate
@@ -103,12 +104,103 @@ def _sanitize_label(value: str) -> str:
     return label
 
 
+_LEADING_ARTICLE = re.compile(r"^(?:the|a|an)\s+")
+
+
+def _entity_key(label: str) -> str:
+    """What two names of the same entity have in common: lower case, punctuation as spaces, no leading article.
+    'A Philosophy of Software Design' and 'philosophy-of-software design' share one key."""
+    key = re.sub(r"[^a-z0-9]+", " ", (label or "").lower().replace("&", " and ")).strip()
+    return _LEADING_ARTICLE.sub("", key)
+
+
+def _same_word(a: str, b: str) -> bool:
+    """Equal, a plural of the other, or a likely misspelling: both long, same first letter, no digits, nearly alike.
+    Strict on purpose: 'encoder'/'decoder', 'GPT 3'/'GPT 4' and 'pre'/'post' stay apart."""
+    if a == b:
+        return True
+    if min(len(a), len(b)) >= 3 and (a + "s" == b or b + "s" == a):
+        return True
+    if min(len(a), len(b)) < 5 or a[0] != b[0] or any(c.isdigit() for c in a + b):
+        return False
+    return SequenceMatcher(None, a, b).ratio() >= 0.85
+
+
+def _same_entity(key_a: str, key_b: str) -> bool:
+    """Whether two entity keys name the same thing, word by word ('john ousterhout' ~ 'john osterhout')."""
+    if key_a == key_b:
+        return True
+    words_a, words_b = key_a.split(), key_b.split()
+    return (
+        bool(words_a)
+        and len(words_a) == len(words_b)
+        and all(_same_word(a, b) for a, b in zip(words_a, words_b, strict=True))
+    )
+
+
+class ResolvedNode(NamedTuple):
+    id: str
+    type_label: str
+    existing: bool
+
+
+def _resolve_nodes(
+    nodes: list[Node], existing: list[dict[str, Any]], user_id: str, source_id: str | None = None
+) -> dict[str, ResolvedNode]:
+    """Maps each extracted node's id to the entity it is: one the user already has with the same name (or a near
+    miss of it), one named earlier in this extraction, or a new one. New ids are scoped to the user, so two users'
+    graphs never share a node. Nodes without a usable name are left out.
+
+    Among several matches, the one the most of the user's other documents mention wins, then an exact name, then
+    the lowest id. Counting only other documents means rebuilding each of two sources that hold near-duplicates
+    lands both on the same node."""
+    # (key, entity, how many documents other than this one mention it)
+    known: list[tuple[str, ResolvedNode, int]] = [
+        (
+            _entity_key(e["label"]),
+            ResolvedNode(e["id"], _sanitize_label(e.get("type") or ""), True),
+            len(set(e.get("documents") or []) - {source_id}),
+        )
+        for e in existing
+        if e.get("id") and e.get("label")
+    ]
+    resolved: dict[str, ResolvedNode] = {}
+    for node in nodes:
+        key = _entity_key(node.label or node.id)
+        if not key:
+            continue
+        # Sort key: most other documents first, then an exact name, then the lowest id
+        candidates = [(-reach, k != key, r.id, r) for k, r, reach in known if _same_entity(k, key)]
+        if candidates:
+            match = min(candidates)[3]
+        else:
+            match = ResolvedNode(f"{user_id}:{key}", _sanitize_label(node.type), False)
+            known.append((key, match, 0))
+        resolved[node.id] = match
+    return resolved
+
+
 def _short(text: str, limit: int = 240) -> str:
     text = " ".join((text or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _dedupe_nodes(raw_nodes: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    for node in raw_nodes:
+        node_id = node.get("id") if node else None
+        if node_id and node_id not in seen:
+            seen.add(node_id)
+            unique.append(node)
+    return unique
+
+
+def _valid_edges(raw_edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [edge for edge in raw_edges if edge and edge.get("source") and edge.get("target")]
+
+
 NEO4J_RETRY_SECONDS = 30
+PIPELINE_GRAPH_DB_SCOPE = "pipeline:graph_db"
 
 
 class Neo4jGraphEngine:
@@ -121,9 +213,7 @@ class Neo4jGraphEngine:
         self._last_attempt = 0.0
         self._connect()
 
-        self.llm = ChatGoogleGenerativeAI(
-            model=settings.LLM_MODEL, google_api_key=settings.GEMINI_API_KEY, temperature=0
-        )
+        self.llm = ChatGoogleGenerativeAI(**settings.aux_llm_kwargs)
 
     def _connect(self) -> None:
         self._last_attempt = time.monotonic()
@@ -175,6 +265,12 @@ class Neo4jGraphEngine:
         self, text: str, source_id: str, source_title: str, user_id: str
     ) -> None:
         """Uses LLM to extract entities/relationships and injects them into Neo4j."""
+        result = self._extract(text, user_id)
+        if result is not None:
+            self._write_extraction(result, source_id, source_title, user_id)
+
+    def _extract(self, text: str, user_id: str) -> GraphExtractionResult | None:
+        """The model's entities and relations for a text, or None if extraction failed."""
         enforce_pipeline_rate_limit(
             scope="pipeline:llm",
             limit=settings.PIPELINE_LLM_RPM,
@@ -183,7 +279,7 @@ class Neo4jGraphEngine:
             description="Knowledge graph entity extraction LLM chain",
         )
         enforce_pipeline_rate_limit(
-            scope="pipeline:graph_db",
+            scope=PIPELINE_GRAPH_DB_SCOPE,
             limit=settings.PIPELINE_GRAPH_RPM,
             window=60,
             identifier=user_id,
@@ -208,15 +304,36 @@ class Neo4jGraphEngine:
 
         try:
             # We process a chunk for MVP
-            result = chain.invoke({"text": text[:2500], "vocabulary": vocabulary})
-            self._write_extraction(result, source_id, source_title, user_id)
+            return chain.invoke({"text": text[:2500], "vocabulary": vocabulary})
         except Exception as e:
             print(f"Graph extraction failed: {e}")
+            return None
+
+    def _user_entities(self, user_id: str) -> list[dict[str, Any]]:
+        """Every entity the user's documents mention, for matching new names against."""
+        q = """
+        MATCH (:User {id: $user_id})<-[:EXTRACTED_FROM]-(d:Document)-[:MENTIONS]->(n)
+        WHERE NOT n:User AND NOT n:Document AND n.id IS NOT NULL AND n.label IS NOT NULL
+        RETURN n.id AS id, n.label AS label, labels(n)[0] AS type, collect(DISTINCT d.id) AS documents
+        """
+        return self._execute_read(q, {"user_id": user_id}) or []
 
     def _write_extraction(
-        self, result: GraphExtractionResult, source_id: str, source_title: str, user_id: str
+        self,
+        result: GraphExtractionResult,
+        source_id: str,
+        source_title: str,
+        user_id: str,
+        resolved: dict[str, ResolvedNode] | None = None,
     ) -> None:
-        """Writes an extraction result: the Document node, its MENTIONS edges and the typed relations."""
+        """Writes an extraction result: the Document node, its MENTIONS edges and the typed relations. Each entity
+        is matched to one the user already has by name first (see _resolve_nodes), so the same concept from another
+        source, under another type or with a small misspelling, isn't added twice."""
+        if resolved is None:
+            resolved = _resolve_nodes(
+                result.nodes, self._user_entities(user_id), user_id, source_id
+            )
+
         # 1. Ensure User node
         self.ensure_user_node(user_id)
 
@@ -233,12 +350,17 @@ class Neo4jGraphEngine:
             doc_query, {"user_id": user_id, "source_id": source_id, "source_title": source_title}
         )
 
-        # 3. Add Extracted Nodes and link to Document. The first non-empty description is kept.
+        # 3. Add Extracted Nodes and link to Document. The first non-empty description is kept. Two extracted
+        # nodes that resolve to one entity are written once.
+        written: set[str] = set()
         for node in result.nodes:
-            node_type = _sanitize_label(node.type)
+            entity = resolved.get(node.id)
+            if entity is None or entity.id in written:
+                continue
+            written.add(entity.id)
             node_query = f"""
             MATCH (d:Document {{id: $source_id}})
-            MERGE (n:{node_type} {{id: $node_id}})
+            MERGE (n:{entity.type_label} {{id: $node_id}})
             ON CREATE SET n.label = $node_label, n.type = $node_type, n.created_at = timestamp()
             SET n.description = CASE WHEN coalesce(n.description, '') = '' THEN $description ELSE n.description END
             MERGE (d)-[m:MENTIONS]->(n)
@@ -248,59 +370,83 @@ class Neo4jGraphEngine:
                 node_query,
                 {
                     "source_id": source_id,
-                    "node_id": node.id,
+                    "node_id": entity.id,
                     "node_label": node.label,
                     "node_type": node.type,
                     "description": _short(node.description),
                 },
             )
 
-        # 4. Add research relationships between extracted nodes; anything outside the set is dropped
+        # 4. Add research relationships between extracted nodes; anything outside the set is dropped. Both ends are
+        # looked up among this document's mentions, so a relation never lands on a node outside it.
         for edge in result.edges:
             rel_type = _research_rel_type(edge.relationship)
-            if edge.source == edge.target or not rel_type:
+            source, target = resolved.get(edge.source), resolved.get(edge.target)
+            if not rel_type or source is None or target is None or source.id == target.id:
                 continue
             edge_query = f"""
-            MATCH (a {{id: $source}})
-            MATCH (b {{id: $target}})
+            MATCH (d:Document {{id: $source_id}})-[:MENTIONS]->(a {{id: $source}})
+            MATCH (d)-[:MENTIONS]->(b {{id: $target}})
             MERGE (a)-[r:{rel_type}]->(b)
             SET r.timestamp = timestamp(), r.description = $description, r.source_id = $source_id
             """
             self._execute_write(
                 edge_query,
                 {
-                    "source": edge.source,
-                    "target": edge.target,
+                    "source": source.id,
+                    "target": target.id,
                     "description": _short(edge.description, 160),
                     "source_id": source_id,
                 },
             )
 
     def reextract_source(self, text: str, source_id: str, source_title: str, user_id: str) -> None:
-        """Rebuilds a source's relations from the research set. Among the entities this document mentions it first
-        drops every relation outside that set (legacy free-form types) and the research relations it wrote itself."""
-        cleanup_query = """
+        """Rebuilds a source's part of the graph. Extracts first, so a failed extraction leaves the old graph as it
+        was. Entities are matched against the user's graph as it stands, so the ones this source mentioned before
+        keep their nodes. Then this document's mentions, the relations outside the research set among its entities
+        and the research relations it wrote itself are dropped, and the new extraction written. Entities no
+        document mentions any longer, such as a near-duplicate now folded into its twin, are deleted."""
+        result = self._extract(text, user_id)
+        if result is None:
+            return
+        resolved = _resolve_nodes(result.nodes, self._user_entities(user_id), user_id, source_id)
+
+        relations_query = """
         MATCH (d:Document {id: $source_id})-[:MENTIONS]->(a)-[r]->(b)<-[:MENTIONS]-(d)
         WHERE NOT type(r) IN $structural
           AND (NOT type(r) IN $research OR r.source_id = $source_id)
         DELETE r
         """
         self._execute_write(
-            cleanup_query,
+            relations_query,
             {
                 "source_id": source_id,
                 "structural": STRUCTURAL_RELATIONSHIPS,
                 "research": RESEARCH_TYPES,
             },
         )
-        self.extract_graph_from_text(text, source_id, source_title, user_id)
+        mentions_query = """
+        MATCH (d:Document {id: $source_id})-[m:MENTIONS]->(n)
+        DELETE m
+        RETURN collect(DISTINCT n.id) AS ids
+        """
+        rows = self._execute_write(mentions_query, {"source_id": source_id}) or []
+        previous = rows[0]["ids"] if rows else []
 
-    def get_related_entities(
-        self, query: str, user_id: str, limit: int = 5
-    ) -> list[dict[str, Any]]:
+        self._write_extraction(result, source_id, source_title, user_id, resolved)
+
+        if previous:
+            orphans_query = """
+            MATCH (n) WHERE n.id IN $ids AND NOT n:User AND NOT n:Document
+              AND NOT (n)<-[:MENTIONS]-(:Document)
+            DETACH DELETE n
+            """
+            self._execute_write(orphans_query, {"ids": previous})
+
+    def get_related_entities(self, user_id: str, limit: int = 5) -> list[dict[str, Any]]:
         """Find nodes connected to the user's graph that might be relevant."""
         enforce_pipeline_rate_limit(
-            scope="pipeline:graph_db",
+            scope=PIPELINE_GRAPH_DB_SCOPE,
             limit=settings.PIPELINE_GRAPH_RPM,
             window=60,
             identifier=user_id,
@@ -318,6 +464,64 @@ class Neo4jGraphEngine:
         results = self._execute_read(q, {"user_id": user_id, "limit": limit})
         return results
 
+    def _fetch_user_memories(self, user_id: str) -> list[str]:
+        mem_query = """
+        MATCH (u:User {id: $user_id})-[r]->(t)
+        WHERE type(r) IN ['LIKES', 'DISLIKES', 'EXPLORED', 'CURIOUS_ABOUT']
+        RETURN type(r) AS rel, t.label AS label, labels(t)[0] AS type
+        ORDER BY r.timestamp DESC
+        LIMIT 8
+        """
+        memories: list[str] = []
+        for m in self._execute_read(mem_query, {"user_id": user_id}) or []:
+            label = m.get("label")
+            if label:
+                rel = (m.get("rel") or "EXPLORED").replace("_", " ").lower()
+                memories.append(f"User {rel}: '{label}' ({m.get('type') or 'Concept'})")
+        return memories
+
+    def _fetch_matching_entities(
+        self, user_id: str, keywords: list[str], limit: int
+    ) -> list[dict[str, Any]]:
+        entity_query = """
+        MATCH (u:User {id: $user_id})<-[:EXTRACTED_FROM]-(d:Document)-[:MENTIONS]->(n)
+        WHERE NOT n:User AND NOT n:Document AND n.label IS NOT NULL
+          AND any(kw IN $keywords WHERE toLower(n.label) CONTAINS kw)
+        WITH n, collect(DISTINCT {id: d.id, title: d.title})[..4] AS documents, count(DISTINCT d) AS doc_count
+        ORDER BY doc_count DESC
+        LIMIT $limit
+        OPTIONAL MATCH (n)-[sr]-(m)
+        WHERE type(sr) IN $research AND m.label IS NOT NULL
+          AND (m)<-[:MENTIONS]-(:Document)-[:EXTRACTED_FROM]->(:User {id: $user_id})
+        WITH n, documents, doc_count, collect(DISTINCT {
+            label: m.label, type: labels(m)[0], relationship: type(sr),
+            outgoing: startNode(sr) = n, description: sr.description
+        })[..6] AS neighbors
+        RETURN n.label AS label, labels(n)[0] AS type, documents, doc_count, neighbors
+        ORDER BY doc_count DESC
+        """
+        rows = (
+            self._execute_read(
+                entity_query,
+                {
+                    "user_id": user_id,
+                    "keywords": keywords,
+                    "limit": limit,
+                    "research": RESEARCH_TYPES,
+                },
+            )
+            or []
+        )
+        return [
+            {
+                "label": row.get("label"),
+                "type": row.get("type") or "Concept",
+                "documents": [d for d in (row.get("documents") or []) if d and d.get("id")],
+                "neighbors": [nb for nb in (row.get("neighbors") or []) if nb and nb.get("label")],
+            }
+            for row in rows
+        ]
+
     def get_graph_evidence(self, query: str, user_id: str, limit: int = 8) -> dict[str, Any]:
         """
         Question-targeted knowledge graph evidence, scoped to the user's own documents.
@@ -332,7 +536,7 @@ class Neo4jGraphEngine:
             return evidence
 
         enforce_pipeline_rate_limit(
-            scope="pipeline:graph_db",
+            scope=PIPELINE_GRAPH_DB_SCOPE,
             limit=settings.PIPELINE_GRAPH_RPM,
             window=60,
             identifier=user_id,
@@ -340,65 +544,12 @@ class Neo4jGraphEngine:
         )
 
         try:
-            mem_query = """
-            MATCH (u:User {id: $user_id})-[r]->(t)
-            WHERE type(r) IN ['LIKES', 'DISLIKES', 'EXPLORED', 'CURIOUS_ABOUT']
-            RETURN type(r) AS rel, t.label AS label, labels(t)[0] AS type
-            ORDER BY r.timestamp DESC
-            LIMIT 8
-            """
-            for m in self._execute_read(mem_query, {"user_id": user_id}) or []:
-                label = m.get("label")
-                if label:
-                    rel = (m.get("rel") or "EXPLORED").replace("_", " ").lower()
-                    evidence["memories"].append(
-                        f"User {rel}: '{label}' ({m.get('type') or 'Concept'})"
-                    )
-
+            evidence["memories"] = self._fetch_user_memories(user_id)
             keywords = extract_query_keywords(query)
             if not keywords:
                 return evidence
 
-            entity_query = """
-            MATCH (u:User {id: $user_id})<-[:EXTRACTED_FROM]-(d:Document)-[:MENTIONS]->(n)
-            WHERE NOT n:User AND NOT n:Document AND n.label IS NOT NULL
-              AND any(kw IN $keywords WHERE toLower(n.label) CONTAINS kw)
-            WITH n, collect(DISTINCT {id: d.id, title: d.title})[..4] AS documents, count(DISTINCT d) AS doc_count
-            ORDER BY doc_count DESC
-            LIMIT $limit
-            OPTIONAL MATCH (n)-[sr]-(m)
-            WHERE type(sr) IN $research AND m.label IS NOT NULL
-              AND (m)<-[:MENTIONS]-(:Document)-[:EXTRACTED_FROM]->(:User {id: $user_id})
-            WITH n, documents, doc_count, collect(DISTINCT {
-                label: m.label, type: labels(m)[0], relationship: type(sr),
-                outgoing: startNode(sr) = n, description: sr.description
-            })[..6] AS neighbors
-            RETURN n.label AS label, labels(n)[0] AS type, documents, doc_count, neighbors
-            ORDER BY doc_count DESC
-            """
-            rows = (
-                self._execute_read(
-                    entity_query,
-                    {
-                        "user_id": user_id,
-                        "keywords": keywords,
-                        "limit": limit,
-                        "research": RESEARCH_TYPES,
-                    },
-                )
-                or []
-            )
-            for row in rows:
-                evidence["entities"].append(
-                    {
-                        "label": row.get("label"),
-                        "type": row.get("type") or "Concept",
-                        "documents": [d for d in (row.get("documents") or []) if d and d.get("id")],
-                        "neighbors": [
-                            nb for nb in (row.get("neighbors") or []) if nb and nb.get("label")
-                        ],
-                    }
-                )
+            evidence["entities"] = self._fetch_matching_entities(user_id, keywords, limit)
             evidence["relations"] = relations_from_entities(
                 evidence["entities"], definitions=RESEARCH_RELATIONSHIPS
             )
@@ -497,6 +648,54 @@ class Neo4jGraphEngine:
             print(f"Error querying document entities: {e}")
             return []
 
+    def search_graph(
+        self, query: str, user_id: str, limit: int = 6
+    ) -> dict[str, list[dict[str, Any]]]:
+        """The user's concepts and relations matching a search, best first. A concept matches on its name or
+        description; a relation on either end's name, its type ('depends on') or its description. Each comes with
+        the user's documents that hold it, so the client can open it on the map."""
+        found: dict[str, list[dict[str, Any]]] = {"entities": [], "relations": []}
+        q = " ".join((query or "").lower().split())
+        if not self.driver or not user_id or not q:
+            return found
+        entities_query = """
+        MATCH (:User {id: $user_id})<-[:EXTRACTED_FROM]-(d:Document)-[:MENTIONS]->(n)
+        WHERE NOT n:User AND NOT n:Document AND n.label IS NOT NULL
+          AND (toLower(n.label) CONTAINS $q OR toLower(coalesce(n.description, '')) CONTAINS $q)
+        WITH n, collect(DISTINCT d.id) AS source_ids
+        WITH n, source_ids, toLower(n.label) AS name
+        RETURN n.id AS id, n.label AS label, labels(n)[0] AS type, n.description AS description, source_ids
+        ORDER BY CASE WHEN name = $q THEN 0 WHEN name STARTS WITH $q THEN 1
+                      WHEN name CONTAINS $q THEN 2 ELSE 3 END,
+                 size(source_ids) DESC, name
+        LIMIT $limit
+        """
+        # Relations are written between two entities the same document mentions, so that document scopes them
+        relations_query = """
+        MATCH (:User {id: $user_id})<-[:EXTRACTED_FROM]-(d:Document)-[:MENTIONS]->(a)-[r]->(b)<-[:MENTIONS]-(d)
+        WHERE type(r) IN $research AND a.label IS NOT NULL AND b.label IS NOT NULL
+          AND (toLower(a.label) CONTAINS $q OR toLower(b.label) CONTAINS $q
+               OR replace(toLower(type(r)), '_', ' ') CONTAINS $q
+               OR toLower(coalesce(r.description, '')) CONTAINS $q)
+        WITH a, r, b, collect(DISTINCT d.id) AS source_ids
+        RETURN a.id AS from_id, a.label AS from_label, labels(a)[0] AS from_type,
+               type(r) AS relationship, r.description AS description,
+               b.id AS to_id, b.label AS to_label, labels(b)[0] AS to_type, source_ids
+        ORDER BY CASE WHEN toLower(a.label) STARTS WITH $q OR toLower(b.label) STARTS WITH $q THEN 0
+                      WHEN replace(toLower(type(r)), '_', ' ') CONTAINS $q THEN 1 ELSE 2 END,
+                 size(source_ids) DESC, toLower(a.label)
+        LIMIT $limit
+        """
+        params = {"user_id": str(user_id), "q": q, "limit": limit}
+        try:
+            found["entities"] = self._execute_read(entities_query, params) or []
+            found["relations"] = (
+                self._execute_read(relations_query, {**params, "research": RESEARCH_TYPES}) or []
+            )
+        except Exception as e:
+            print(f"Error searching the graph: {e}")
+        return found
+
     def get_full_user_graph(self, user_id: str, limit: int = 300) -> dict[str, Any]:
         """Return the full knowledge graph for a user: all nodes and edges for UI visualization."""
         # Get all nodes connected to the user
@@ -577,45 +776,34 @@ class Neo4jGraphEngine:
 
         return {"nodes": unique_nodes[:limit], "edges": all_edges}
 
-    def list_user_graphs(
-        self, user_id: str, skip: int = 0, limit: int = 20
-    ) -> list[dict[str, Any]]:
-        """Lists all individual graphs available to the user for graph browsing."""
-        graphs = []
-
-        # 1. Universal Knowledge Graph
+    def _universal_graph_summary(self, user_id: str) -> dict[str, Any]:
         univ_q = """
-        MATCH (n)
-        WHERE NOT n:User AND (n:Document OR EXISTS((:Document)-[:MENTIONS]->(n)))
-        OPTIONAL MATCH (a)-[r]->(b) WHERE type(r) IN $research
-        RETURN count(DISTINCT n) AS node_count,
-               count(DISTINCT r) AS rel_count,
-               collect(DISTINCT n.label)[0..5] AS top_entities
+        MATCH (u:User {id: $user_id})<-[:EXTRACTED_FROM]-(d:Document)
+        OPTIONAL MATCH (d)-[:MENTIONS]->(n)
+        WHERE NOT n:User AND NOT n:Document
+        WITH u, collect(DISTINCT d) AS docs, collect(DISTINCT n) AS entities
+        OPTIONAL MATCH (u)<-[:EXTRACTED_FROM]-(:Document)-[:MENTIONS]->(a)-[r]->(b)
+        WHERE type(r) IN $research
+          AND (b)<-[:MENTIONS]-(:Document)-[:EXTRACTED_FROM]->(u)
+        WITH docs, entities, count(DISTINCT r) AS rel_count
+        RETURN size(docs) + size(entities) AS node_count,
+               rel_count,
+               [x IN entities WHERE x.label IS NOT NULL | x.label][0..5] AS top_entities
         """
-        univ_res = self._execute_read(univ_q, {"research": RESEARCH_TYPES})
-        univ_node_count = (
-            univ_res[0]["node_count"] + 1 if univ_res and univ_res[0].get("node_count") else 0
-        )
-        univ_edge_count = (
-            univ_res[0]["rel_count"] if univ_res and univ_res[0].get("rel_count") else 0
-        )
-        univ_entities = (
-            [e for e in (univ_res[0].get("top_entities") or []) if e] if univ_res else []
-        )
+        univ_res = self._execute_read(univ_q, {"user_id": user_id, "research": RESEARCH_TYPES})
+        row = univ_res[0] if univ_res else {}
+        node_count = row.get("node_count")
+        return {
+            "id": "universal",
+            "title": "Universal Knowledge Graph",
+            "description": "Complete interconnected neural map across all research sources, entities, and concepts",
+            "type": "universal",
+            "node_count": node_count + 1 if node_count else 0,
+            "edge_count": row.get("rel_count") or 0,
+            "top_entities": [e for e in (row.get("top_entities") or []) if e],
+        }
 
-        graphs.append(
-            {
-                "id": "universal",
-                "title": "Universal Knowledge Graph",
-                "description": "Complete interconnected neural map across all research sources, entities, and concepts",
-                "type": "universal",
-                "node_count": univ_node_count,
-                "edge_count": univ_edge_count,
-                "top_entities": univ_entities,
-            }
-        )
-
-        # 2. Personal Research Mindmap
+    def _memory_graph_summary(self, user_id: str) -> dict[str, Any]:
         mem_q = """
         MATCH (u:User {id: $user_id})-[r]->(t)
         WHERE type(r) IN ['LIKES', 'DISLIKES', 'EXPLORED', 'CURIOUS_ABOUT']
@@ -624,27 +812,21 @@ class Neo4jGraphEngine:
                collect(DISTINCT t.label)[0..5] AS top_entities
         """
         mem_res = self._execute_read(mem_q, {"user_id": user_id})
-        mem_node_count = (
-            (mem_res[0]["node_count"] + 1) if mem_res and mem_res[0].get("node_count") else 1
-        )
-        mem_edge_count = mem_res[0]["edge_count"] if mem_res and mem_res[0].get("edge_count") else 0
-        mem_entities = [e for e in (mem_res[0].get("top_entities") or []) if e] if mem_res else []
+        row = mem_res[0] if mem_res else {}
+        node_count = row.get("node_count")
+        return {
+            "id": "memory",
+            "title": "Personal Research Mindmap",
+            "description": "Active interests, curiosity graph, and concepts you have explored",
+            "type": "memory",
+            "node_count": node_count + 1 if node_count else 1,
+            "edge_count": row.get("edge_count") or 0,
+            "top_entities": [e for e in (row.get("top_entities") or []) if e],
+        }
 
-        graphs.append(
-            {
-                "id": "memory",
-                "title": "Personal Research Mindmap",
-                "description": "Active interests, curiosity graph, and concepts you have explored",
-                "type": "memory",
-                "node_count": mem_node_count,
-                "edge_count": mem_edge_count,
-                "top_entities": mem_entities,
-            }
-        )
-
-        # 3. Individual Document Subgraphs
+    def _document_graph_summaries(self, user_id: str) -> list[dict[str, Any]]:
         doc_q = """
-        MATCH (d:Document)
+        MATCH (d:Document)-[:EXTRACTED_FROM]->(:User {id: $user_id})
         OPTIONAL MATCH (d)-[:MENTIONS]->(n)
         WITH d, collect(DISTINCT n) AS mentions
         UNWIND (CASE WHEN mentions = [] THEN [null] ELSE mentions END) AS a
@@ -659,22 +841,31 @@ class Neo4jGraphEngine:
                [x IN mentions WHERE x.label IS NOT NULL | x.label][0..5] AS top_entities
         ORDER BY d.title ASC
         """
-        doc_res = self._execute_read(doc_q, {"research": RESEARCH_TYPES})
-        for r in doc_res or []:
-            if r.get("id"):
-                graphs.append(
-                    {
-                        "id": r["id"],
-                        "source_id": r["id"],
-                        "title": r.get("title") or "Document Knowledge Graph",
-                        "description": f"Entities and relationships extracted from '{r.get('title') or 'source'}'",
-                        "type": "document",
-                        "node_count": r.get("node_count", 0),
-                        "edge_count": r.get("edge_count", 0),
-                        "top_entities": r.get("top_entities") or [],
-                    }
-                )
+        doc_res = self._execute_read(doc_q, {"user_id": user_id, "research": RESEARCH_TYPES})
+        return [
+            {
+                "id": r["id"],
+                "source_id": r["id"],
+                "title": r.get("title") or "Document Knowledge Graph",
+                "description": f"Entities and relationships extracted from '{r.get('title') or 'source'}'",
+                "type": "document",
+                "node_count": r.get("node_count", 0),
+                "edge_count": r.get("edge_count", 0),
+                "top_entities": r.get("top_entities") or [],
+            }
+            for r in doc_res or []
+            if r.get("id")
+        ]
 
+    def list_user_graphs(
+        self, user_id: str, skip: int = 0, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Lists all individual graphs available to the user for graph browsing."""
+        graphs = [
+            self._universal_graph_summary(user_id),
+            self._memory_graph_summary(user_id),
+            *self._document_graph_summaries(user_id),
+        ]
         if limit is None:
             return graphs[skip:]
         return graphs[skip : skip + limit]
@@ -700,26 +891,14 @@ class Neo4jGraphEngine:
             return {"nodes": [], "edges": []}
 
         row = results[0]
-        nodes = []
-        edges = []
-
         doc_id = row.get("doc_id") or document_id
         doc_title = row.get("doc_title") or "Document"
-        nodes.append({"id": doc_id, "label": doc_title, "type": "Document"})
-
-        seen_nodes = {doc_id}
-        for en in row.get("entity_nodes") or []:
-            if en and en.get("id") and en["id"] not in seen_nodes:
-                seen_nodes.add(en["id"])
-                nodes.append(en)
-
-        for me in row.get("mention_edges") or []:
-            if me and me.get("source") and me.get("target"):
-                edges.append(me)
-
-        for rel_edge in row.get("rel_edges") or []:
-            if rel_edge and rel_edge.get("source") and rel_edge.get("target"):
-                edges.append(rel_edge)
+        nodes = [{"id": doc_id, "label": doc_title, "type": "Document"}]
+        nodes.extend(_dedupe_nodes(row.get("entity_nodes") or [], {doc_id}))
+        edges = [
+            *_valid_edges(row.get("mention_edges") or []),
+            *_valid_edges(row.get("rel_edges") or []),
+        ]
 
         return {"nodes": nodes, "edges": edges}
 

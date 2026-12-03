@@ -1,9 +1,9 @@
-import { Brain, CircleCheck, Globe, Network, Sparkles, TriangleAlert, type LucideIcon } from '@/components/icons';
+import { Brain, CircleCheck, Network, Search, Sparkles, TriangleAlert, type LucideIcon } from '@/components/icons';
 import { staggerDelay } from '@/lib/motion';
 import Reveal from './Reveal';
 
 const DETAILS: Array<{ icon: LucideIcon; title: string; body: string }> = [
-  { icon: Globe, title: 'Web, when you want it', body: 'Dusk goes to the web when your library falls short, or on every question if you turn it on.' },
+  { icon: Search, title: 'Library-grounded answers', body: 'Every claim comes from your own sources and knowledge graph — never unverified web noise.' },
   { icon: Network, title: 'Research path', body: 'See what Dusk searched, what it kept and why, under every answer.' },
   { icon: Sparkles, title: 'Follow-ups', body: 'Starter questions for new sources and suggested next questions after each answer.' },
   { icon: Brain, title: 'Session memory', body: 'Rolling summaries keep long sessions in context without losing the thread.' },

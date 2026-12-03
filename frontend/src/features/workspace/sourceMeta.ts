@@ -15,10 +15,10 @@ export const KIND_META: Record<SourceKind, { label: string }> = {
 
 // The UI has a single accent (orange), so source kinds are told apart by their icon, not a hue.
 // Every kind shares one neutral; it stays a hex value because callers append alpha (`${color}1f`).
-const KIND_NEUTRAL = { dark: '#a1a1aa', light: '#64748b' };
+const KIND_NEUTRAL = '#a1a1aa';
 
-export function kindColor(_kind: SourceKind, isLight: boolean): string {
-  return isLight ? KIND_NEUTRAL.light : KIND_NEUTRAL.dark;
+export function kindColor(_kind: SourceKind): string {
+  return KIND_NEUTRAL;
 }
 
 export function getSourceKind(source: Pick<Source, 'source_type' | 'canonical_uri' | 'title'>): SourceKind {
@@ -70,7 +70,7 @@ export function getSourceSubtitle(source: Pick<Source, 'source_type' | 'canonica
   try {
     const url = new URL(uri);
     if (kind === 'github') {
-      const owner = url.pathname.split('/').filter(Boolean)[0];
+      const owner = url.pathname.split('/').find(Boolean);
       return owner ? `github.com/${owner}` : url.hostname;
     }
     if (kind === 'youtube') return 'YouTube video';

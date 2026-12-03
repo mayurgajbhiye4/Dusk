@@ -4,8 +4,6 @@ import type { ComponentProps } from 'react';
 import GraphCanvas from '../canvas/GraphCanvas';
 import { linksIn } from '../canvas/addSourceOptions';
 
-vi.mock('@/features/theme', () => ({ useTheme: () => ({ theme: 'light' }) }));
-
 // jsdom doesn't lay anything out; the map only measures itself with this
 vi.stubGlobal('ResizeObserver', class {
   observe() {}

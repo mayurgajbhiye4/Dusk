@@ -106,13 +106,13 @@ describe('RateLimitManager & Arcade Error Parsing', () => {
       scope: 'sources:ingest',
       retryAfter: 20,
     });
-    expect(rateLimitManager.getAlerts().length).toBe(1);
+    expect(rateLimitManager.getAlerts()).toHaveLength(1);
 
     rateLimitManager.notify({
       scope: 'sources:ingest',
       retryAfter: 50,
     });
-    expect(rateLimitManager.getAlerts().length).toBe(1);
+    expect(rateLimitManager.getAlerts()).toHaveLength(1);
     expect(rateLimitManager.getCooldownSeconds('sources:ingest')).toBe(50);
   });
 });

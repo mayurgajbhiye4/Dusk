@@ -51,7 +51,7 @@ export default function RelationshipChips({
   isRebuilding = false,
   rebuildError = null,
   className,
-}: RelationshipChipsProps) {
+}: Readonly<RelationshipChipsProps>) {
   const picked = pickedTypes(value);
   const toggle = (relationship: string, on: boolean) => {
     const next = new Set(picked);
@@ -59,8 +59,14 @@ export default function RelationshipChips({
     else next.delete(relationship);
     onChange(next.size === 0 ? ALL_RELATIONS : next);
   };
-  const relationsLabel =
-    picked.size === 0 ? 'Relations' : picked.size === 1 ? relationLabel([...picked][0]!) : `${picked.size} relations`;
+  let relationsLabel: string;
+  if (picked.size === 0) {
+    relationsLabel = 'Relations';
+  } else if (picked.size === 1) {
+    relationsLabel = relationLabel([...picked][0]!);
+  } else {
+    relationsLabel = `${picked.size} relations`;
+  }
 
   return (
     <div className={cn('pointer-events-auto flex min-w-0 flex-col items-center gap-1.5', className)}>
@@ -71,7 +77,7 @@ export default function RelationshipChips({
       )}
       <div className="flex min-h-11 w-fit max-w-full items-center gap-1 rounded-xl border border-[var(--ws-line)] glass px-1.5 py-1">
         {leading}
-        <div role="group" aria-label="What the map shows" className="flex min-w-0 items-center gap-1">
+        <fieldset aria-label="What the map shows" className="m-0 flex min-w-0 items-center gap-1 border-0 p-0">
           <button
             type="button"
             aria-pressed={value === ALL_RELATIONS}
@@ -79,7 +85,7 @@ export default function RelationshipChips({
             onClick={() => onChange(ALL_RELATIONS)}
             className={cn(SEGMENT, value === ALL_RELATIONS ? SEGMENT_ON : SEGMENT_OFF)}
           >
-            All
+            All{' '}
             <span className="tabular-nums text-[var(--ws-ink-soft)]">{counts.all}</span>
           </button>
           {sharedCount > 0 && (
@@ -90,7 +96,7 @@ export default function RelationshipChips({
               onClick={() => onChange(SHARED_VIEW)}
               className={cn(SEGMENT, value === SHARED_VIEW ? SEGMENT_ON : SEGMENT_OFF)}
             >
-              Shared
+              Shared{' '}
               <span className="tabular-nums text-[var(--ws-ink-soft)]">{sharedCount}</span>
             </button>
           )}
@@ -130,7 +136,7 @@ export default function RelationshipChips({
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-        </div>
+        </fieldset>
         {onRebuild && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

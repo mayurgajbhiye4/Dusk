@@ -3,30 +3,29 @@ import type { NodeShape } from './graphView';
 
 // The map is the one place the UI uses categorical color; orange stays reserved for focus and selection.
 // Every entity type has its own figure AND color, so identity never rests on color alone. The four hues
-// (violet, yellow, magenta, green) were validated all-pairs for color-vision deficiency on both canvas
-// surfaces; no fifth hue clears those floors, so "Paper & architecture" is told apart by its book, in ink.
-const VIOLET = { light: '#7c3aed', dark: '#8b5cf6' };
-const YELLOW = { light: '#eda100', dark: '#c98500' };
-const MAGENTA = { light: '#e87ba4', dark: '#d55181' };
-const GREEN = { light: '#008300', dark: '#008300' };
-const INK = { light: '#334155', dark: '#e4e4e7' };
-const GREY = { light: '#94a3b8', dark: '#71717a' };
+// (violet, yellow, magenta, green) were validated all-pairs for color-vision deficiency on the canvas
+// surface; no fifth hue clears those floors, so "Paper & architecture" is told apart by its book, in ink.
+const VIOLET = '#8b5cf6';
+const YELLOW = '#c98500';
+const MAGENTA = '#d55181';
+const GREEN = '#008300';
+const INK = '#e4e4e7';
+const GREY = '#71717a';
 
 export interface TypeStyle {
   label: string;
   shape: NodeShape;
-  dark: string;
-  light: string;
+  color: string;
 }
 
 export const TYPE_PALETTE: Array<TypeStyle & { match: string[] }> = [
-  { match: ['concept', 'idea', 'method', 'technique'], label: 'Concept', shape: 'circle', ...VIOLET },
-  { match: ['technology', 'aisystem', 'model', 'tool', 'software', 'library', 'framework'], label: 'Technology', shape: 'chip', ...YELLOW },
-  { match: ['person', 'author', 'researcher'], label: 'Person', shape: 'person', ...MAGENTA },
-  { match: ['organization', 'company', 'platform', 'institution'], label: 'Organization', shape: 'building', ...GREEN },
-  { match: ['architecture', 'researchpaper', 'publication', 'paper', 'dataset'], label: 'Paper & architecture', shape: 'book', ...INK },
+  { match: ['concept', 'idea', 'method', 'technique'], label: 'Concept', shape: 'circle', color: VIOLET },
+  { match: ['technology', 'aisystem', 'model', 'tool', 'software', 'library', 'framework'], label: 'Technology', shape: 'chip', color: YELLOW },
+  { match: ['person', 'author', 'researcher'], label: 'Person', shape: 'person', color: MAGENTA },
+  { match: ['organization', 'company', 'platform', 'institution'], label: 'Organization', shape: 'building', color: GREEN },
+  { match: ['architecture', 'researchpaper', 'publication', 'paper', 'dataset'], label: 'Paper & architecture', shape: 'book', color: INK },
 ];
-export const OTHER_TYPE: TypeStyle = { label: 'Other', shape: 'circle', ...GREY };
+export const OTHER_TYPE: TypeStyle = { label: 'Other', shape: 'circle', color: GREY };
 
 export const SOURCE_GROUP = 'Source';
 /** The navigator's groups, in the legend's order */

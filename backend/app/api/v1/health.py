@@ -6,6 +6,8 @@ Health check and introspection endpoints.
 - GET /health/limits — rate limits catalog
 """
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +29,7 @@ async def health() -> dict:
 
 
 @router.get("/ready", dependencies=[Depends(rate_limit_health_ready)])
-async def health_ready(db: AsyncSession = Depends(get_db)) -> dict:
+async def health_ready(db: Annotated[AsyncSession, Depends(get_db)]) -> dict:
     """Readiness probe — the application can serve requests (DB is reachable)."""
     try:
         await db.execute(text("SELECT 1"))

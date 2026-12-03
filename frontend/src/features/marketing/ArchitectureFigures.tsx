@@ -22,19 +22,19 @@ interface BoxProps {
 }
 
 /** An outlined box: its three visible faces filled with the page colour, so it hides the lines behind it. */
-function IsoBox({ x, y, z = 0, w, d, h, accent, delay }: BoxProps) {
+function IsoBox({ x, y, z = 0, w, d, h, accent, delay }: Readonly<BoxProps>) {
   const top = z + h;
   const faces = [
-    points([x, y, top], [x + w, y, top], [x + w, y + d, top], [x, y + d, top]),
-    points([x, y + d, z], [x + w, y + d, z], [x + w, y + d, top], [x, y + d, top]),
-    points([x + w, y, z], [x + w, y + d, z], [x + w, y + d, top], [x + w, y, top]),
+    { id: 'top', pts: points([x, y, top], [x + w, y, top], [x + w, y + d, top], [x, y + d, top]) },
+    { id: 'front', pts: points([x, y + d, z], [x + w, y + d, z], [x + w, y + d, top], [x, y + d, top]) },
+    { id: 'side', pts: points([x + w, y, z], [x + w, y + d, z], [x + w, y + d, top], [x + w, y, top]) },
   ];
   return (
     <g>
-      {faces.map((p, i) => (
+      {faces.map(({ id, pts }, i) => (
         <polygon
-          key={i}
-          points={p}
+          key={id}
+          points={pts}
           pathLength={1}
           fill="var(--mk-face)"
           stroke={accent ? 'var(--ws-accent)' : 'var(--mk-stroke)'}
@@ -48,7 +48,7 @@ function IsoBox({ x, y, z = 0, w, d, h, accent, delay }: BoxProps) {
   );
 }
 
-function IsoLine({ from, to, delay, accent, dashed }: { from: P3; to: P3; delay: number; accent?: boolean; dashed?: boolean }) {
+function IsoLine({ from, to, delay, accent, dashed }: Readonly<{ from: P3; to: P3; delay: number; accent?: boolean; dashed?: boolean }>) {
   const [x1, y1] = iso(from).split(',');
   const [x2, y2] = iso(to).split(',');
   return (
@@ -84,7 +84,7 @@ function IngestFigure() {
       ))}
       {/* Guides from the source down to the stack */}
       {([[-75, 75], [75, 75], [75, -75]] as const).map(([x, y], i) => (
-        <IsoLine key={i} from={[x, y, 40]} to={[x, y, 8]} dashed delay={700 + i * 60} />
+        <IsoLine key={`${x},${y}`} from={[x, y, 40]} to={[x, y, 8]} dashed delay={700 + i * 60} />
       ))}
       <g className="ui-float" style={introDelay(1800)}>
         <IsoBox x={-75} y={-75} z={40} w={150} d={150} h={14} delay={0} />
@@ -167,7 +167,7 @@ interface FigureCardProps {
   children: ReactNode;
 }
 
-function FigureCard({ title, caption, className, children }: FigureCardProps) {
+function FigureCard({ title, caption, className, children }: Readonly<FigureCardProps>) {
   return (
     <Reveal stagger className={cn('flex flex-col px-2 py-8 md:px-8 md:py-2', className)}>
       <figure className="flex flex-1 flex-col">

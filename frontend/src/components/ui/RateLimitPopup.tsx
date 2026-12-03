@@ -59,14 +59,19 @@ export default function RateLimitPopup() {
 
   useEffect(() => trackInteractions(), []);
 
-  // A new alert is anchored once, to whatever the person used just before it arrived
-  const unanchored = alerts.filter((a) => !(a.id in anchors));
-  if (unanchored.length > 0) {
-    const next = { ...anchors };
-    unanchored.forEach((a) => {
-      next[a.id] = recentInteraction();
+  // A new alert is anchored once, to whatever the person used just before it arrived; prune expired alerts so detached DOM nodes are released
+  const activeIds = new Set(alerts.map((a) => a.id));
+  const hasNewAlert = alerts.some((a) => !(a.id in anchors));
+  const hasStaleAnchor = Object.keys(anchors).some((id) => !activeIds.has(id));
+  if (hasNewAlert || hasStaleAnchor) {
+    const next: Record<string, InteractionAnchor | null> = {};
+    alerts.forEach((a) => {
+      next[a.id] = a.id in anchors ? (anchors[a.id] ?? null) : recentInteraction();
     });
     setAnchors(next);
+  }
+  if (Array.from(hidden).some((id) => !activeIds.has(id))) {
+    setHidden(new Set(Array.from(hidden).filter((id) => activeIds.has(id))));
   }
 
   const visible = alerts.filter((a) => a.secondsLeft > 0 && !hidden.has(a.id));
@@ -106,12 +111,12 @@ function Notice({
   onClose,
   style,
   className,
-}: {
+}: Readonly<{
   alert: RateLimitAlert;
   onClose: () => void;
   style?: CSSProperties;
   className?: string;
-}) {
+}>) {
   const Icon = CATEGORY_ICON[alert.category];
   const percentLeft = Math.min(100, Math.max(0, (alert.secondsLeft / (alert.retryAfter || 60)) * 100));
 
