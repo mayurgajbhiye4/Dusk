@@ -91,14 +91,21 @@ function validateCredentials(step: Step, email: string, name: string, password: 
   return parsed.success ? null : (parsed.error.issues[0]?.message ?? 'Check your details');
 }
 
-function AuthHeader({ expired }: Readonly<{ expired: boolean }>) {
+function getHeaderTitle(step: Step, expired: boolean): string {
+  if (expired) return 'Log in to continue';
+  if (step === 'login') return 'Log in';
+  if (step === 'register') return 'Create your account';
+  return 'Log in or sign up';
+}
+
+function AuthHeader({ step, expired }: Readonly<{ step: Step; expired: boolean }>) {
   return (
     <div className="flex flex-col items-center text-center">
       <span className="ui-in-pop flex items-center" style={introDelay(60)} aria-hidden>
         <SunMark size={36} />
       </span>
       <DialogPrimitive.Title className="ui-in-up mt-5 text-[17px] font-semibold leading-snug" style={introDelay(110)}>
-        {expired ? 'Log in to continue' : 'Log in or sign up'}
+        {getHeaderTitle(step, expired)}
       </DialogPrimitive.Title>
       {expired && (
         <DialogPrimitive.Description className="ui-in-up mt-1.5 text-[14px] text-[var(--ws-ink-soft)]" style={introDelay(150)}>
@@ -115,6 +122,7 @@ interface EmailStepProps {
   busy: boolean;
   onEmailChange: (value: string) => void;
   onContinue: () => void;
+  onCreateAccount: () => void;
   onGoogleLogin: (credential: string) => Promise<unknown>;
   onSuccess: () => void;
 }
@@ -125,13 +133,23 @@ function EmailStep({
   busy,
   onEmailChange,
   onContinue,
+  onCreateAccount,
   onGoogleLogin,
   onSuccess,
 }: Readonly<EmailStepProps>) {
+  const emailRef = useRef<HTMLInputElement>(null);
+
   const handleContinue = (e: React.FormEvent) => {
     e.preventDefault();
     if (!emailValid) return;
     onContinue();
+  };
+
+  const handleCreateAccount = () => {
+    if (!emailValid) {
+      emailRef.current?.focus();
+    }
+    onCreateAccount();
   };
 
   const handleGoogleCredential = async (credential: string) => {
@@ -155,6 +173,7 @@ function EmailStep({
         <label htmlFor="auth-email" className="sr-only">Email</label>
         <input
           id="auth-email"
+          ref={emailRef}
           type="email"
           autoComplete="email"
           value={email}
@@ -174,6 +193,16 @@ function EmailStep({
         >
           Continue with email
         </button>
+        <p className="pt-1 text-center text-[13px] text-[var(--ws-ink-soft)]">
+          New to Dusk?{' '}
+          <button
+            type="button"
+            onClick={handleCreateAccount}
+            className="font-medium text-[var(--ws-accent-ink)] hover:underline cursor-pointer"
+          >
+            Create an account
+          </button>
+        </p>
       </form>
     </>
   );
@@ -216,6 +245,40 @@ function PasswordStep({
 
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-2.5">
+      <div
+        role="tablist"
+        aria-label="Authentication mode"
+        className="grid grid-cols-2 gap-1 rounded-lg bg-[var(--ws-card-hover)] p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={step === 'login'}
+          onClick={() => onSwitchStep('login')}
+          className={cn(
+            'h-8 rounded-md text-[13px] font-medium transition-colors cursor-pointer',
+            step === 'login'
+              ? 'bg-[var(--ws-card)] text-[var(--ws-ink)] shadow-xs'
+              : 'text-[var(--ws-ink-soft)] hover:text-[var(--ws-ink)]'
+          )}
+        >
+          Log in
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={step === 'register'}
+          onClick={() => onSwitchStep('register')}
+          className={cn(
+            'h-8 rounded-md text-[13px] font-medium transition-colors cursor-pointer',
+            step === 'register'
+              ? 'bg-[var(--ws-card)] text-[var(--ws-ink)] shadow-xs'
+              : 'text-[var(--ws-ink-soft)] hover:text-[var(--ws-ink)]'
+          )}
+        >
+          Sign up
+        </button>
+      </div>
       <div className="flex h-10 items-center justify-between gap-2 rounded-lg bg-[var(--ws-card-hover)] pl-3.5 pr-1.5 text-[14px]">
         <span className="truncate text-[var(--ws-ink-soft)]">{email.trim()}</span>
         <button
@@ -342,9 +405,23 @@ export default function AuthDialog() {
   const errorMessage = getErrorMessage(step, fieldError, serverError);
   const submitLabel = getSubmitLabel(step, isLoggingIn, isRegistering);
 
+  const handleEmailChange = (value: string) => {
+    setEmail(value);
+    if (fieldError) dispatch({ type: 'set_field_error', error: null });
+  };
+
   const continueWithEmail = () => {
     resetErrors?.();
     dispatch({ type: 'set_step', step: 'login' });
+  };
+
+  const startCreateAccount = () => {
+    resetErrors?.();
+    if (!emailValid) {
+      dispatch({ type: 'set_field_error', error: 'Enter a valid email address first' });
+      return;
+    }
+    dispatch({ type: 'set_step', step: 'register' });
   };
 
   const submitPassword = async (e: React.FormEvent) => {
@@ -396,7 +473,7 @@ export default function AuthDialog() {
           >
             <X size={16} />
           </DialogPrimitive.Close>
-          <AuthHeader expired={expired} />
+          <AuthHeader step={step} expired={expired} />
 
           <div className="ui-in-up mt-6 flex flex-col" style={introDelay(200)}>
             {step === 'email' ? (
@@ -404,8 +481,9 @@ export default function AuthDialog() {
                 email={email}
                 emailValid={emailValid}
                 busy={busy}
-                onEmailChange={setEmail}
+                onEmailChange={handleEmailChange}
                 onContinue={continueWithEmail}
+                onCreateAccount={startCreateAccount}
                 onGoogleLogin={googleLogin}
                 onSuccess={close}
               />

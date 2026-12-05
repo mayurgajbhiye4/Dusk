@@ -96,4 +96,41 @@ describe('AuthDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: /^change$/i }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('lets new users jump straight to sign up from the email step', async () => {
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: /create an account/i }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/valid email/i);
+
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'eval@example.com' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /create an account/i }));
+    expect(screen.getByRole('heading', { name: /create your account/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /sign up/i })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.change(screen.getByLabelText(/your name/i), { target: { value: 'Eval User' } });
+    fireEvent.change(screen.getByLabelText(/password/i), { target: { value: 'EvalPass123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /^create account$/i }));
+
+    await waitFor(() =>
+      expect(login).toHaveBeenCalledWith({ email: 'eval@example.com', password: 'EvalPass123!' })
+    );
+    expect(register).toHaveBeenCalledWith({
+      email: 'eval@example.com',
+      password: 'EvalPass123!',
+      name: 'Eval User',
+    });
+  });
+
+  it('switches between Log in and Sign up tabs on the password step', () => {
+    renderDialog();
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'eval@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /continue with email/i }));
+    expect(screen.getByRole('heading', { name: /^log in$/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /sign up/i }));
+    expect(screen.getByRole('heading', { name: /create your account/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/your name/i)).toBeInTheDocument();
+  });
 });
