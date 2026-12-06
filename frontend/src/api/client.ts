@@ -2,9 +2,11 @@ import axios from 'axios';
 import { rateLimitManager } from '@/lib/rateLimitManager';
 import { notifySessionExpired } from '@/features/auth/authEvents';
 
-// Create a base client using the Vite proxy
+// Base URL: empty in dev (uses Vite proxy), set VITE_API_BASE_URL in production (e.g. Cloud Run URL)
+export const API_BASE_URL = `${(import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')}/api/v1`;
+
 export const apiClient = axios.create({
-  baseURL: '/api/v1',
+  baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },

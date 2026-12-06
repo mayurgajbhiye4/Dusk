@@ -10,12 +10,20 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.core.config import settings
 
+_connect_args = (
+    # Supabase Supavisor Transaction Pooler (port 6543) does not support asyncpg prepared statements.
+    {"statement_cache_size": 0}
+    if settings.DATABASE_URL.startswith("postgresql+asyncpg")
+    else {}
+)
+
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,  # SQL echoing is off — controlled via logging.py (sqlalchemy.engine level)
-    pool_size=10,
-    max_overflow=20,
+    pool_size=5,
+    max_overflow=5,
     pool_pre_ping=True,
+    connect_args=_connect_args,
 )
 
 async_session_factory = async_sessionmaker(

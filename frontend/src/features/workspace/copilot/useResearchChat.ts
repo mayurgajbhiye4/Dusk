@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, type Dispatch } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { API_BASE_URL } from '@/api/client';
 import { sessionsApi, type Session } from '@/api/sessions';
 import { chatApi } from '@/api/chat';
 import { notifySessionExpired } from '@/features/auth/authEvents';
@@ -264,7 +265,7 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
 
       try {
         const token = localStorage.getItem('airw_token') || localStorage.getItem('token');
-        const response = await fetch(`/api/v1/chat/sessions/${targetId}/chat`, {
+        const response = await fetch(`${API_BASE_URL}/chat/sessions/${targetId}/chat`, {
           method: 'POST',
           signal: controller.signal,
           headers: {
