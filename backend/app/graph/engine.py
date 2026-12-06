@@ -1,4 +1,3 @@
-import os
 import re
 import time
 from difflib import SequenceMatcher
@@ -205,10 +204,9 @@ PIPELINE_GRAPH_DB_SCOPE = "pipeline:graph_db"
 
 class Neo4jGraphEngine:
     def __init__(self):
-        # Read from environment variables, fallback to defaults
-        self.uri = os.getenv("NEO4J_URI", "bolt://localhost:7687")
-        self.user = os.getenv("NEO4J_USER", "neo4j")
-        self.password = os.getenv("NEO4J_PASSWORD", "password")
+        self.uri = settings.NEO4J_URI
+        self.user = settings.NEO4J_USER
+        self.password = settings.NEO4J_PASSWORD
         self._driver = None
         self._last_attempt = 0.0
         self._connect()
