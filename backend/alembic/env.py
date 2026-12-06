@@ -7,19 +7,19 @@ application's async engine separate.
 
 from logging.config import fileConfig
 
-from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import app.db.models  # noqa: F401 — registers all models
+from alembic import context
 from app.core.config import settings
 
 # Import Base and all models so Alembic sees the metadata
 from app.db.base import Base
-import app.db.models  # noqa: F401 — registers all models
 
 config = context.config
 
 # Override sqlalchemy.url from settings
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL_SYNC)
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL_SYNC.replace("%", "%%"))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

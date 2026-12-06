@@ -13,6 +13,7 @@ Strategy (in priority order):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html as html_module
 import json
 import re
@@ -74,6 +75,41 @@ def _segments_to_text(segments: list) -> str:
     return " ".join(parts)
 
 
+def _skip_json_string(text: str, start: int) -> int:
+    """Given `start` at an opening `"`, return the index of its closing `"` (or end of text)."""
+    i = start + 1
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            return i
+        i += 1
+    return length
+
+
+def _find_matching_bracket(text: str, start: int) -> int | None:
+    """Return the index of the `]` matching the `[` at `start`, skipping string contents."""
+    depth = 0
+    i = start
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if ch == '"':
+            i = _skip_json_string(text, i) + 1
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
 def _extract_json_array(html: str, key: str) -> list | None:
     """
     Robust JSON array extractor using bracket counting.
@@ -87,41 +123,22 @@ def _extract_json_array(html: str, key: str) -> list | None:
         return None
 
     start = m.end() - 1  # position of the opening `[`
-    depth = 0
-    in_string = False
-    escape_next = False
+    end = _find_matching_bracket(html, start)
+    if end is None:
+        return None
 
-    for i in range(start, len(html)):
-        ch = html[i]
-        if escape_next:
-            escape_next = False
-            continue
-        if ch == "\\" and in_string:
-            escape_next = True
-            continue
-        if ch == '"':
-            in_string = not in_string
-            continue
-        if in_string:
-            continue
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                raw = html[start:i + 1]
-                # Unescape HTML entities that YouTube embeds (&amp; etc.)
-                raw = html_module.unescape(raw)
-                try:
-                    return list(json.loads(raw))
-                except (json.JSONDecodeError, TypeError) as e:
-                    logger.warning(
-                        "captionTracks JSON parse failed",
-                        error=str(e),
-                        snippet=raw[:200],
-                    )
-                    return None
-    return None
+    # Unescape HTML entities that YouTube embeds (&amp; etc.)
+    raw = html_module.unescape(html[start : end + 1])
+    try:
+        return list(json.loads(raw))
+    except (json.JSONDecodeError, TypeError) as e:
+        logger.warning(
+            "captionTracks JSON parse failed",
+            error=str(e),
+            snippet=raw[:200],
+        )
+        return None
+
 
 def _set_fmt(url: str, fmt: str) -> str:
     """
@@ -163,6 +180,7 @@ def _parse_timedtext_json3(text: str) -> str:
 # Strategy 1: youtube-transcript-api 1.x  (sync → thread)
 # ---------------------------------------------------------------------------
 
+
 def _library_fetch_sync(video_id: str) -> dict[str, Any] | None:
     """
     Synchronous inner function — called via asyncio.to_thread so it doesn't
@@ -173,27 +191,33 @@ def _library_fetch_sync(video_id: str) -> dict[str, Any] | None:
       1. list_transcripts() + pick best — handles non-English videos
     """
     try:
+        import youtube_transcript_api._errors as yt_errs  # type: ignore
         from youtube_transcript_api import YouTubeTranscriptApi  # type: ignore
-        from youtube_transcript_api._errors import (  # type: ignore
-            CouldNotRetrieveTranscript,
-            IpBlocked,
-            NoTranscriptFound,
-            PoTokenRequired,
-            RequestBlocked,
-            TranscriptsDisabled,
-            VideoUnavailable,
-            YouTubeDataUnparsable,
-            YouTubeRequestFailed,
+
+        could_not_retrieve_transcript = getattr(yt_errs, "CouldNotRetrieveTranscript", Exception)
+        no_transcript_found = getattr(yt_errs, "NoTranscriptFound", Exception)
+        transcripts_disabled = getattr(yt_errs, "TranscriptsDisabled", Exception)
+        video_unavailable = getattr(yt_errs, "VideoUnavailable", Exception)
+        youtube_request_failed = getattr(yt_errs, "YouTubeRequestFailed", Exception)
+        po_token_required = getattr(
+            yt_errs, "PoTokenRequired", type("PoTokenRequired", (Exception,), {})
+        )
+        ip_blocked = getattr(yt_errs, "IpBlocked", type("IpBlocked", (Exception,), {}))
+        request_blocked = getattr(
+            yt_errs, "RequestBlocked", type("RequestBlocked", (Exception,), {})
+        )
+        youtube_data_unparsable = getattr(
+            yt_errs, "YouTubeDataUnparsable", type("YouTubeDataUnparsable", (Exception,), {})
         )
 
         _hard_fail = (
-            TranscriptsDisabled,
-            VideoUnavailable,
-            CouldNotRetrieveTranscript,
-            IpBlocked,
-            RequestBlocked,
-            YouTubeRequestFailed,
-            YouTubeDataUnparsable,
+            transcripts_disabled,
+            video_unavailable,
+            could_not_retrieve_transcript,
+            ip_blocked,
+            request_blocked,
+            youtube_request_failed,
+            youtube_data_unparsable,
         )
 
         # ── Sub-strategy 0: direct get_transcript() ─────────────────────────
@@ -216,12 +240,12 @@ def _library_fetch_sync(video_id: str) -> dict[str, Any] | None:
                     "segments": len(raw),
                     "status": "success",
                 }
-        except NoTranscriptFound:
+        except no_transcript_found:
             logger.info(
                 "get_transcript(): no English transcript — trying list_transcripts",
                 video_id=video_id,
             )
-        except PoTokenRequired as e:
+        except po_token_required as e:
             # YouTube requires a browser token — library can't help, fall through
             # to the httpx timedtext scrape which bypasses the API entirely.
             logger.warning(
@@ -254,21 +278,13 @@ def _library_fetch_sync(video_id: str) -> dict[str, Any] | None:
         transcript = None
 
         # Priority 1: manual English
-        try:
-            transcript = transcript_list.find_manually_created_transcript(
-                ["en", "en-US", "en-GB"]
-            )
-        except NoTranscriptFound:
-            pass
+        with contextlib.suppress(no_transcript_found):
+            transcript = transcript_list.find_manually_created_transcript(["en", "en-US", "en-GB"])
 
         # Priority 2: auto-generated English
         if transcript is None:
-            try:
-                transcript = transcript_list.find_generated_transcript(
-                    ["en", "en-US", "en-GB"]
-                )
-            except NoTranscriptFound:
-                pass
+            with contextlib.suppress(no_transcript_found):
+                transcript = transcript_list.find_generated_transcript(["en", "en-US", "en-GB"])
 
         # Priority 3: any available language
         if transcript is None:
@@ -321,7 +337,6 @@ def _library_fetch_sync(video_id: str) -> dict[str, Any] | None:
         return None
 
 
-
 async def _fetch_via_library(video_id: str) -> dict[str, Any] | None:
     """Async wrapper — runs the sync library call in a thread pool."""
     return await asyncio.to_thread(_library_fetch_sync, video_id)
@@ -330,6 +345,7 @@ async def _fetch_via_library(video_id: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 # Strategy 2: httpx — scrape the YouTube watch page for captionTracks
 # ---------------------------------------------------------------------------
+
 
 def _pick_best_track(tracks: list[dict]) -> dict | None:
     """
@@ -515,6 +531,44 @@ async def _fetch_via_timedtext(video_id: str) -> dict[str, Any] | None:
 # Strategy 3: yt-dlp — handles YouTube anti-bot measures natively
 # ---------------------------------------------------------------------------
 
+
+_PREFERRED_SUB_LANGS = ("en", "en-US", "en-GB", "en-orig")
+_PREFERRED_SUB_EXTS = ("json3", "vtt", "srv3", "srv1")
+
+
+def _find_preferred_format(formats: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """Return (ext, url) for the highest-priority subtitle format available."""
+    for preferred_ext in _PREFERRED_SUB_EXTS:
+        for fmt in formats:
+            url = fmt.get("url")
+            if fmt.get("ext") == preferred_ext and url:
+                return preferred_ext, url
+    return None
+
+
+def _pick_ytdlp_subtitle(
+    subs: dict[str, list[dict[str, Any]]],
+    is_generated: bool,
+    video_title: str | None,
+) -> dict[str, Any] | None:
+    """Pick the best subtitle entry, preferring English languages before any other language."""
+    ordered_langs = list(_PREFERRED_SUB_LANGS) + [
+        lang for lang in subs if lang not in _PREFERRED_SUB_LANGS
+    ]
+    for lang_code in ordered_langs:
+        match = _find_preferred_format(subs.get(lang_code, []))
+        if match:
+            ext, url = match
+            return {
+                "url": url,
+                "ext": ext,
+                "language": lang_code,
+                "is_generated": is_generated,
+                "title": video_title,
+            }
+    return None
+
+
 def _ytdlp_get_subtitle_info_sync(video_id: str) -> dict[str, Any] | None:
     """
     Use yt-dlp to extract subtitle/caption URLs without downloading the video.
@@ -529,6 +583,7 @@ def _ytdlp_get_subtitle_info_sync(video_id: str) -> dict[str, Any] | None:
             "quiet": True,
             "no_warnings": True,
             "extract_flat": False,
+            "extractor_args": {"youtube": {"player_client": ["android", "ios", "mweb", "web"]}},
         }
 
         # pyrefly: ignore [bad-argument-type]
@@ -538,24 +593,13 @@ def _ytdlp_get_subtitle_info_sync(video_id: str) -> dict[str, Any] | None:
                 download=False,
             )
 
+        video_title = info.get("title")
         manual_subs: dict = info.get("subtitles") or {}
         auto_subs: dict = info.get("automatic_captions") or {}
 
-        def _pick_sub(subs: dict, is_generated: bool) -> dict | None:
-            for lang_code in ["en", "en-US", "en-GB"]:
-                formats = subs.get(lang_code, [])
-                for preferred_ext in ("json3", "vtt", "srv3", "srv1"):
-                    for fmt in formats:
-                        if fmt.get("ext") == preferred_ext and fmt.get("url"):
-                            return {
-                                "url": fmt["url"],
-                                "ext": preferred_ext,
-                                "language": lang_code,
-                                "is_generated": is_generated,
-                            }
-            return None
-
-        result = _pick_sub(manual_subs, is_generated=False) or _pick_sub(auto_subs, is_generated=True)
+        result = _pick_ytdlp_subtitle(
+            manual_subs, is_generated=False, video_title=video_title
+        ) or _pick_ytdlp_subtitle(auto_subs, is_generated=True, video_title=video_title)
 
         if result:
             logger.info(
@@ -637,6 +681,7 @@ async def _fetch_via_ytdlp(video_id: str) -> dict[str, Any] | None:
                 "text": full_text,
                 "language": sub_info["language"],
                 "is_generated": sub_info["is_generated"],
+                "title": sub_info.get("title"),
                 "segments": full_text.count(" "),
                 "status": "success_ytdlp",
             }
@@ -652,6 +697,7 @@ async def _fetch_via_ytdlp(video_id: str) -> dict[str, Any] | None:
 
 # ---------------------------------------------------------------------------
 
+
 async def _get_video_title(video_id: str) -> str:
     try:
         async with httpx.AsyncClient(
@@ -661,16 +707,17 @@ async def _get_video_title(video_id: str) -> str:
             if resp.status_code == 200:
                 m = re.search(r"<title>([^<]+)</title>", resp.text)
                 if m:
-                    title = m.group(1).replace(" - YouTube", "").strip()
+                    title = html_module.unescape(m.group(1)).replace(" - YouTube", "").strip()
                     return title or f"YouTube Video ({video_id})"
-    except Exception:
-        pass
+    except Exception as e:
+        logger.debug("Couldn't fetch YouTube title", video_id=video_id, error=str(e))
     return f"YouTube Video ({video_id})"
 
 
 # ---------------------------------------------------------------------------
 # Main tool class
 # ---------------------------------------------------------------------------
+
 
 class YouTubeTranscriptTool:
     name = "youtube_transcript"
@@ -720,7 +767,7 @@ class YouTubeTranscriptTool:
             )
             result = await _fetch_via_ytdlp(video_id)
 
-        title = await title_task
+        title = (result and result.get("title")) or await title_task
 
         if result and result.get("text"):
             return {

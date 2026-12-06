@@ -1,6 +1,6 @@
 import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { X } from 'lucide-react';
+import { X } from '@/components/icons';
 import { cn } from '@/lib/utils';
 
 const Dialog = DialogPrimitive.Root;
@@ -15,9 +15,7 @@ const DialogOverlay = React.forwardRef<
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      'fixed inset-0 z-50 bg-black/75 backdrop-blur-sm',
-      'data-[state=open]:animate-in data-[state=closed]:animate-out',
-      'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
+      'ui-scrim fixed inset-0 z-50 bg-[var(--ws-scrim)] backdrop-blur-sm',
       className
     )}
     {...props}
@@ -35,20 +33,15 @@ const DialogContent = React.forwardRef<
       ref={ref}
       className={cn(
         'fixed left-[50%] top-[50%] z-50 translate-x-[-50%] translate-y-[-50%]',
-        'w-full max-w-lg bg-[#17171C] border border-[#27272A] rounded-2xl shadow-[0_25px_50px_-12px_rgba(0,0,0,0.85)]',
-        'p-0 overflow-hidden',
-        'data-[state=open]:animate-in data-[state=closed]:animate-out',
-        'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
-        'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
-        'data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%]',
-        'data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]',
+        'w-full max-w-lg glass-strong text-popover-foreground rounded-4xl',
+        'ui-dialog p-0 overflow-hidden',
         className
       )}
       {...props}
     >
       {children}
-      <DialogPrimitive.Close className="absolute right-4 top-4 rounded-sm opacity-50 hover:opacity-100 transition-opacity focus:outline-none">
-        <X size={16} className="text-[#A1A1AA]" />
+      <DialogPrimitive.Close className="absolute right-4 top-4 p-1.5 rounded-full opacity-60 hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--ws-card-hover)] transition-[opacity,background-color] cursor-pointer">
+        <X size={16} aria-hidden="true" className="text-muted-foreground hover:text-foreground" />
         <span className="sr-only">Close</span>
       </DialogPrimitive.Close>
     </DialogPrimitive.Content>
@@ -72,7 +65,7 @@ const DialogTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Title
     ref={ref}
-    className={cn('text-lg font-semibold text-[#F4F4F5] leading-none tracking-tight', className)}
+    className={cn('text-lg font-semibold text-foreground leading-none tracking-tight', className)}
     {...props}
   />
 ));
@@ -84,7 +77,7 @@ const DialogDescription = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Description
     ref={ref}
-    className={cn('text-sm text-[#A1A1AA]', className)}
+    className={cn('text-sm text-muted-foreground', className)}
     {...props}
   />
 ));

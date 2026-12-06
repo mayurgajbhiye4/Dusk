@@ -1,51 +1,93 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* ── Design Tokens (Matte Black Dark Theme) ─────────────────────────────── */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ── Design Tokens — Glass + Claude Orange System (Dark) ── */
 :root {
-  /* Surfaces */
-  --bg:               #09090B;
-  --paper:            #111114;
-  --paper-elevated:   #17171C;
-  --subtle:           #1C1C22;
-  --border:           #27272A;
-  --border-hover:     #3F3F46;
+  color-scheme: dark;
+  /* Surfaces - translucent, so the space backdrop reads through them. --bg is the solid colour behind the image. */
+  --bg:               #0a0806;
+  --sidebar-bg:       rgba(255, 255, 255, 0.04);
+  --paper:            rgba(255, 255, 255, 0.05);
+  --paper-elevated:   rgba(255, 255, 255, 0.07);
+  --subtle:           rgba(255, 255, 255, 0.08);
+  --border:           rgba(255, 255, 255, 0.11);
+  --border-hover:     rgba(255, 255, 255, 0.22);
+  --border-active:    #d97757;
+
+  /* Claude Orange Accents, the warm orange of the cosmos flowers in the backdrop photo */
+  --blue-primary:     #d97757;
+  --blue-hover:       #c96442;
+  --blue-light:       #eba184;
+  --blue-muted:       #2b1308;
 
   /* Text */
   --text-primary:     #F4F4F5;
-  --text-secondary:   #A1A1AA;
-  --text-disabled:    #71717A;
+  --text-secondary:   #b1b4b4;
+  --text-disabled:    #979a9a;
 
   /* Brand */
-  --brand-primary:    #FFFFFF;
-  --brand-emerald:    #10B981;
-  --brand-amber:      #F59E0B;
+  --brand-primary:    #d97757;
+  --brand-emerald:    #d97757;
+  --brand-amber:      #d97757;
   --brand-error:      #EF4444;
-  --brand-sky:        #38BDF8;
-  --brand-indigo:     #818CF8;
-
-  /* Radii */
-  --radius: 0.5rem;
+  --brand-platinum:   #E4E4E7;
+  --brand-zinc:       #b1b4b4;
 
   /* shadcn/ui compatible tokens */
-  --background:       #09090B;
+  --background:       transparent;
   --foreground:       #F4F4F5;
-  --card:             #111114;
+  --card:             rgba(255, 255, 255, 0.05);
   --card-foreground:  #F4F4F5;
-  --popover:          #17171C;
+  --popover:          rgba(13, 15, 19, 0.68);
   --popover-foreground: #F4F4F5;
-  --primary:          #FFFFFF;
-  --primary-foreground: #09090B;
-  --secondary:        #1C1C22;
+  --primary:          #d97757;
+  --primary-foreground: #2b1308;
+  --secondary:        rgba(255, 255, 255, 0.08);
   --secondary-foreground: #F4F4F5;
-  --muted:            #1C1C22;
-  --muted-foreground: #A1A1AA;
-  --accent:           #1C1C22;
-  --accent-foreground: #F4F4F5;
+  --muted:            rgba(255, 255, 255, 0.08);
+  --muted-foreground: #b1b4b4;
+  --accent:           rgba(217, 119, 87, 0.16);
+  --accent-foreground: #eba184;
   --destructive:      #EF4444;
   --destructive-foreground: #FFFFFF;
-  --ring:             #3F3F46;
-  --input:            #27272A;
+  --ring:             #d97757;
+  --input:            rgba(255, 255, 255, 0.11);
+
+  /* Knowledge Workspace (Sources + Graph + Copilot) */
+  /* Fills inside glass. --ws-canvas is a recessed well (inputs, tab tracks), --ws-solid an opaque stand-in for it. */
+  --ws-canvas:        rgba(9, 9, 11, 0.55);
+  --ws-solid:         #111114;
+  --ws-dock:          rgba(255, 255, 255, 0.05);
+  --ws-drawer:        #141418;
+  --ws-card:          rgba(24, 24, 29, 0.78);
+  --ws-card-hover:    rgba(36, 36, 44, 0.88);
+  --ws-line:          rgba(255, 255, 255, 0.085);
+  --ws-line-strong:   rgba(255, 255, 255, 0.17);
+  --ws-ink:           #f4f4f5;
+  --ws-ink-soft:      #a1a1aa;
+  --ws-ink-faint:     #71717a;
+  --ws-accent:        #d97757;
+  --ws-accent-ink:    #eba184;
+  --ws-accent-wash:   rgba(217, 119, 87, 0.14);
+  --ws-on-accent:     #2b1308;
+  --ws-ingest:        #eba184;
+  --ws-danger:        #f87171;
+  --ws-dot:           rgba(255, 255, 255, 0.07);
+  --ws-scrim:         rgba(2, 4, 8, 0.55);
+  --ws-glass:         rgba(17, 17, 20, 0.78);
+  --ws-panel:         rgba(17, 17, 20, 0.84);
+  --ws-center-panel:  rgba(10, 10, 13, 0.78);
+  --ws-shadow:        0 24px 60px rgba(0, 0, 0, 0.62);
+  --ws-shadow-sm:     0 8px 24px rgba(0, 0, 0, 0.42);
+
+  /* Liquid glass. Strong is for anything that opens over other content: dialogs, popovers, menus, tooltips. */
+  --glass-tint:        rgba(13, 15, 19, 0.5);
+  --glass-tint-strong: rgba(13, 15, 19, 0.68);
+  --glass-edge:        rgba(255, 255, 255, 0.13);
+  --glass-sheen:       rgba(255, 255, 255, 0.075);
+  --glass-rim:         inset 0 1px 0 rgba(255, 255, 255, 0.17), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
 }
 
 @theme inline {
@@ -68,59 +110,141 @@
   --color-border:             var(--border);
   --color-input:              var(--input);
   --color-ring:               var(--ring);
-  --radius-sm:                calc(var(--radius) - 4px);
-  --radius-md:                calc(var(--radius) - 2px);
-  --radius-lg:                var(--radius);
-  --radius-xl:                calc(var(--radius) + 4px);
+  --color-paper:              var(--paper);
+  --color-subtle:             var(--subtle);
+  /* Pills everywhere: any stray rounded-sm…xl renders fully round */
+  --radius-sm:                9999px;
+  --radius-md:                9999px;
+  --radius-lg:                9999px;
+  --radius-xl:                9999px;
+  --breakpoint-xs:            26rem;
+  --font-mono:                var(--font-code);
 }
 
-/* ── Base Reset ─────────────────────────────────────────────────────────── */
+/* ── Base Reset & Mobile Ergonomics ────────────────────────────────────── */
 *,
 *::before,
 *::after {
   box-sizing: border-box;
 }
 
+/* Hide scrollbar for clean mobile swiping */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Prevent accidental horizontal bounce on mobile viewports */
+html, body {
+  overflow-x: hidden;
+  max-width: 100vw;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
 html {
   scroll-behavior: smooth;
-  color-scheme: dark;
+  background-color: var(--bg);
 }
 
 html, body, #root {
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: var(--bg);
   color: var(--text-primary);
-  font-family: 'Inter', 'Geist Sans', 'Roboto', 'Helvetica', 'Arial', sans-serif;
+  font-family: var(--font-ui);
+  overflow: hidden;
+  transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s ease;
 }
 
-/* ── Dark Mode Scrollbars ────────────────────────────────────────────────── */
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: var(--bg); }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+/* ── Space backdrop ── one fixed layer behind every page, so all glass refracts the same scene.
+   ::before is the photograph. ::after dims it: in dark mode a pixel mesh over a scrim (remove the url() below to turn
+   the mesh off), in light mode a pale wash so dark text stays readable on bare background. */
+body::before,
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+body::before {
+  z-index: -2;
+  background: url('../assets/backgrounds/cosmos-meadow.jpg') center / cover no-repeat;
+  /* A low-light meadow: lift it a little so the orange flowers glow through the glass and the mesh */
+  filter: brightness(1.15) saturate(1.05);
+}
+body::after {
+  z-index: -1;
+  background:
+    url('../assets/backgrounds/dither-mesh.png') 0 0 / 256px 256px repeat,
+    rgba(3, 5, 9, 0.04);
+  image-rendering: pixelated;
+}
+
+/* Text sitting directly on the photograph, with no glass behind it */
+.on-space {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 2px 18px rgba(0, 0, 0, 0.75);
+}
+
+/* ── Wordmark ── the Dusk name is set in Geist ─────────────────────────── */
+.font-wordmark {
+  font-family: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  letter-spacing: -0.04em;
+}
+
+/* ── Text input carets ───────────────────────────────────────────────────── */
+input, textarea {
+  caret-color: #d97757 !important;
+}
+
+/* ── Scrollbars ──────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 9999px !important; }
 ::-webkit-scrollbar-thumb:hover { background: var(--border-hover); }
+
+.sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.sidebar-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px !important;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--border-hover);
+}
+
 
 /* ── Focus Rings ─────────────────────────────────────────────────────────── */
 *:focus-visible {
-  outline: 2px solid var(--border-hover);
-  outline-offset: 2px;
+  outline: 2px solid var(--blue-primary);
+  outline-offset: 1px;
 }
 
 /* ── Selection ───────────────────────────────────────────────────────────── */
 ::selection {
-  background-color: rgba(228, 228, 231, 0.3);
-  color: #FFFFFF;
+  background-color: #5c2814;
+  color: #f6d9cc;
 }
 
 /* ── Code fonts ─────────────────────────────────────────────────────────── */
 code, pre {
-  font-family: 'JetBrains Mono', 'Fira Code', monospace;
+  font-family: var(--font-code);
 }
 
 /* ── Keyframe Animations ─────────────────────────────────────────────────── */
 @keyframes fadeInUp {
-  from { opacity: 0; transform: translateY(16px); }
+  from { opacity: 0; transform: translateY(8px); }
   to   { opacity: 1; transform: translateY(0); }
 }
 
@@ -129,65 +253,1192 @@ code, pre {
   to   { opacity: 1; }
 }
 
-@keyframes pulseHalo {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(228, 228, 231, 0.4); }
-  50%       { box-shadow: 0 0 0 8px rgba(228, 228, 231, 0); }
-}
-
 @keyframes spin {
   from { transform: rotate(0deg); }
   to   { transform: rotate(360deg); }
 }
 
 .animate-fade-in-up {
-  animation: fadeInUp 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: fadeInUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 .animate-fade-in {
-  animation: fadeIn 0.25s ease-out forwards;
+  animation: fadeIn 0.15s ease-out forwards;
 }
 .animate-spin-slow {
   animation: spin 1s linear infinite;
 }
 
-/* ── Prose-like Markdown styles ─────────────────────────────────────────── */
+/* ── Prose-like Markdown styles (Dark) ──────────────────────────────────── */
 .markdown-body h1,
 .markdown-body h2,
 .markdown-body h3,
 .markdown-body h4 {
   color: var(--text-primary);
   font-weight: 600;
-  margin-top: 2rem;
-  margin-bottom: 0.75rem;
+  margin-top: 1.5rem;
+  margin-bottom: 0.5rem;
   letter-spacing: -0.01em;
 }
-.markdown-body h1 { font-size: 1.75rem; }
-.markdown-body h2 { font-size: 1.375rem; }
-.markdown-body h3 { font-size: 1.125rem; }
-.markdown-body p { color: var(--text-secondary); line-height: 1.7; margin-bottom: 1rem; }
-.markdown-body a { color: #818CF8; text-decoration: none; }
-.markdown-body a:hover { text-decoration: underline; }
-.markdown-body ul, .markdown-body ol { color: var(--text-secondary); padding-left: 1.5rem; margin-bottom: 1rem; }
+.markdown-body h1 { font-size: 1.5rem; }
+.markdown-body h2 { font-size: 1.25rem; }
+.markdown-body h3 { font-size: 1.05rem; }
+.markdown-body p { color: var(--text-primary); line-height: 1.65; margin-bottom: 0.75rem; }
+.markdown-body a { color: var(--blue-light); text-decoration: underline; text-underline-offset: 3px; }
+.markdown-body a:hover { color: #FFFFFF; }
+.markdown-body ul, .markdown-body ol { color: var(--text-primary); padding-left: 1.25rem; margin-bottom: 0.75rem; }
 .markdown-body li { margin-bottom: 0.25rem; }
 .markdown-body blockquote {
-  border-left: 3px solid var(--border-hover);
-  padding-left: 1rem;
+  border-left: 2px solid var(--blue-primary);
+  padding-left: 0.75rem;
   margin-left: 0;
   color: var(--text-secondary);
   font-style: italic;
+  background: var(--paper);
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
 }
 .markdown-body code {
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-code);
   background: var(--subtle);
   padding: 0.15em 0.4em;
-  border-radius: 4px;
   font-size: 0.875em;
   color: var(--text-primary);
-}
-.markdown-body pre {
-  background: var(--subtle);
-  padding: 1rem;
-  border-radius: 6px;
-  overflow-x: auto;
   border: 1px solid var(--border);
 }
-.markdown-body pre code { background: transparent; padding: 0; }
+.markdown-body pre {
+  background: var(--ws-canvas);
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  margin-top: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.markdown-body pre code {
+  background: transparent;
+  padding: 0;
+  border: none;
+}
+
+/* In the components layer so Tailwind utilities on the same element (border colours, shadows, widths) still win.
+   Don't nest .glass inside .glass: an inner backdrop-filter only sees its parent. Fills inside glass use the
+   --ws-card / --ws-canvas tokens instead. */
+@layer components {
+  .glass,
+  .glass-strong {
+    background: linear-gradient(155deg, var(--glass-sheen), transparent 46%), var(--glass-tint);
+    border: 1px solid var(--glass-edge);
+    box-shadow: var(--glass-rim), var(--ws-shadow-sm);
+    -webkit-backdrop-filter: blur(34px) saturate(190%) brightness(1.02);
+    backdrop-filter: blur(34px) saturate(190%) brightness(1.02);
+  }
+  .glass-strong {
+    background: linear-gradient(155deg, var(--glass-sheen), transparent 46%), var(--glass-tint-strong);
+    box-shadow: var(--glass-rim), var(--ws-shadow);
+  }
+  /* The filled controls: the accent colour keeps its fill and gains the same lit top edge as the panels */
+  .glass-accent {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 20px color-mix(in srgb, var(--ws-accent) 28%, transparent);
+  }
+
+  /* ── Session Browser Cards — deep obsidian frosted glass with crisp rim & high-contrast legibility ── */
+  .session-card {
+    background:
+      linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.055) 0%,
+        rgba(255, 255, 255, 0.015) 42%,
+        rgba(217, 119, 87, 0.035) 100%
+      ),
+      rgba(9, 10, 14, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.03),
+      0 12px 32px rgba(0, 0, 0, 0.65);
+    -webkit-backdrop-filter: blur(28px) saturate(150%) brightness(0.82);
+    backdrop-filter: blur(28px) saturate(150%) brightness(0.82);
+  }
+  .session-card:hover {
+    background:
+      linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.085) 0%,
+        rgba(255, 255, 255, 0.025) 45%,
+        rgba(217, 119, 87, 0.075) 100%
+      ),
+      rgba(15, 16, 22, 0.92);
+    border-color: rgba(235, 161, 132, 0.42);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.20),
+      0 16px 40px rgba(0, 0, 0, 0.74),
+      0 0 0 1px rgba(217, 119, 87, 0.16);
+  }
+  .session-card-active {
+    background:
+      linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.06) 0%,
+        rgba(255, 255, 255, 0.015) 42%,
+        rgba(217, 119, 87, 0.06) 100%
+      ),
+      rgba(11, 12, 17, 0.90);
+    border-color: rgba(217, 119, 87, 0.46);
+    box-shadow:
+      inset 0 1px 0 rgba(235, 161, 132, 0.24),
+      0 12px 32px rgba(0, 0, 0, 0.68);
+  }
+  .session-card-title {
+    color: #ffffff;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85), 0 0 1px rgba(0, 0, 0, 0.6);
+  }
+  .session-card-meta {
+    color: #d4d4d8;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+  }
+  .session-card-icon {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.16);
+    color: #f4f4f5;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+  .session-card:hover .session-card-icon {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.26);
+    color: #ffffff;
+  }
+
+  .session-pinned-card {
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.28),
+      0 12px 32px rgba(0, 0, 0, 0.52);
+  }
+  .session-pinned-card:hover {
+    border-color: rgba(235, 161, 132, 0.48);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.36),
+      0 18px 44px rgba(0, 0, 0, 0.62),
+      0 0 0 1px rgba(217, 119, 87, 0.16);
+  }
+  .session-pinned-scrim {
+    background: linear-gradient(
+      to top,
+      rgba(0, 0, 0, 0.82) 0%,
+      rgba(0, 0, 0, 0.42) 42%,
+      rgba(0, 0, 0, 0.10) 75%,
+      rgba(0, 0, 0, 0.05) 100%
+    );
+  }
+
+  /* ── MindMap Liquid Glass System (Panel, Canvas & Orange-Tinted Pills) ── */
+  .mindmap-panel-glass {
+    background:
+      linear-gradient(155deg, rgba(255, 255, 255, 0.08) 0%, rgba(217, 119, 87, 0.05) 42%, rgba(13, 15, 19, 0.38) 100%),
+      rgba(13, 15, 19, 0.46);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      inset 0 -1px 0 rgba(217, 119, 87, 0.08),
+      0 28px 80px rgba(0, 0, 0, 0.62);
+    -webkit-backdrop-filter: blur(34px) saturate(185%) brightness(1.03);
+    backdrop-filter: blur(34px) saturate(185%) brightness(1.03);
+  }
+
+  .mindmap-canvas-glass {
+    background:
+      radial-gradient(circle at 18% 22%, rgba(217, 119, 87, 0.09), transparent 52%),
+      radial-gradient(circle at 82% 78%, rgba(235, 161, 132, 0.06), transparent 50%),
+      radial-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1.2px),
+      rgba(10, 12, 16, 0.24);
+    background-size: 100% 100%, 100% 100%, 24px 24px, 100% 100%;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    backdrop-filter: blur(18px) saturate(160%);
+  }
+
+  .mindmap-toolbar-glass {
+    background:
+      linear-gradient(160deg, rgba(255, 255, 255, 0.10), rgba(217, 119, 87, 0.05) 55%, transparent),
+      rgba(13, 15, 19, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.36);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    backdrop-filter: blur(22px) saturate(180%);
+  }
+
+  .mindmap-pill {
+    background:
+      linear-gradient(
+        145deg,
+        rgba(235, 161, 132, 0.24) 0%,
+        rgba(217, 119, 87, 0.14) 52%,
+        rgba(154, 68, 38, 0.18) 100%
+      ),
+      rgba(18, 13, 11, 0.40);
+    border: 1px solid rgba(235, 161, 132, 0.34);
+    color: #fff7f2;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 232, 220, 0.32),
+      inset 0 -1px 0 rgba(217, 119, 87, 0.16),
+      0 8px 22px rgba(0, 0, 0, 0.30);
+    -webkit-backdrop-filter: blur(18px) saturate(185%);
+    backdrop-filter: blur(18px) saturate(185%);
+    transition:
+      transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 180ms ease,
+      box-shadow 180ms ease,
+      background 180ms ease;
+  }
+
+  .mindmap-pill:hover:not(:disabled) {
+    transform: translateY(-1px);
+    background:
+      linear-gradient(
+        145deg,
+        rgba(235, 161, 132, 0.34) 0%,
+        rgba(217, 119, 87, 0.22) 52%,
+        rgba(181, 83, 47, 0.26) 100%
+      ),
+      rgba(22, 15, 12, 0.48);
+    border-color: rgba(235, 161, 132, 0.62);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 240, 232, 0.45),
+      inset 0 -1px 0 rgba(217, 119, 87, 0.24),
+      0 10px 28px rgba(217, 119, 87, 0.20),
+      0 6px 18px rgba(0, 0, 0, 0.35);
+  }
+
+  .mindmap-pill:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .mindmap-pill-root {
+    background:
+      linear-gradient(
+        145deg,
+        rgba(235, 161, 132, 0.36) 0%,
+        rgba(217, 119, 87, 0.24) 50%,
+        rgba(181, 83, 47, 0.30) 100%
+      ),
+      rgba(24, 15, 11, 0.46);
+    border-color: rgba(235, 161, 132, 0.54);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 240, 232, 0.44),
+      inset 0 -1px 0 rgba(217, 119, 87, 0.24),
+      0 12px 32px rgba(217, 119, 87, 0.22),
+      0 8px 24px rgba(0, 0, 0, 0.38);
+  }
+
+  .mindmap-pill-source {
+    background:
+      linear-gradient(
+        145deg,
+        rgba(235, 161, 132, 0.14) 0%,
+        rgba(217, 119, 87, 0.08) 55%,
+        rgba(20, 16, 15, 0.38) 100%
+      ),
+      rgba(16, 14, 14, 0.34);
+    border-color: rgba(235, 161, 132, 0.22);
+    color: #f3e4dc;
+  }
+
+  .mindmap-pill-selected {
+    border-color: rgba(235, 161, 132, 0.85);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 244, 238, 0.55),
+      0 0 0 2px rgba(217, 119, 87, 0.34),
+      0 12px 32px rgba(217, 119, 87, 0.28);
+  }
+
+  .mindmap-toggle-btn {
+    background:
+      linear-gradient(145deg, rgba(235, 161, 132, 0.30), rgba(217, 119, 87, 0.16)),
+      rgba(18, 14, 12, 0.52);
+    border: 1px solid rgba(235, 161, 132, 0.42);
+    color: #ffe8dc;
+    box-shadow: inset 0 1px 0 rgba(255, 238, 228, 0.34), 0 4px 12px rgba(0, 0, 0, 0.28);
+    -webkit-backdrop-filter: blur(14px) saturate(170%);
+    backdrop-filter: blur(14px) saturate(170%);
+  }
+
+  .mindmap-toggle-btn:hover {
+    border-color: rgba(235, 161, 132, 0.78);
+    background:
+      linear-gradient(145deg, rgba(235, 161, 132, 0.44), rgba(217, 119, 87, 0.28)),
+      rgba(26, 16, 12, 0.60);
+    color: #ffffff;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root { --glass-tint: rgba(13, 15, 19, 0.9); --glass-tint-strong: rgba(13, 15, 19, 0.96); --ws-glass: rgba(13, 15, 19, 0.9); }
+}
+/* Heavier frost rather than solid panels: Windows reports this whenever Transparency effects or battery saver is on */
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass-tint: rgba(13, 15, 19, 0.7); --glass-tint-strong: rgba(13, 15, 19, 0.84); --ws-glass: rgba(13, 15, 19, 0.7); --ws-panel: rgba(5, 7, 10, 0.76); }
+}
+
+/* Two voices. The interface (controls, labels, the question you typed) speaks in Geist; what you read (answers and
+   the quotes behind them) is set in Source Serif, so sourced text looks like text and not like more interface. */
+:root {
+  --font-ui: 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-reading: 'Source Serif 4 Variable', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --font-code: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Courier New', monospace;
+  --ui-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Easing scale. Hovers and colour changes use out-quart; overlays open on out-cubic and leave on in-cubic, so
+     they arrive softly and get out of the way fast; toasts and cards land on out-quint; sheets on the drawer curve. */
+  --ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-cubic: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-cta: cubic-bezier(0.2, 1, 0.25, 1);
+  --press-scale: 0.97;
+}
+.font-ui { font-family: var(--font-ui); }
+.font-reading { font-family: var(--font-reading); font-optical-sizing: auto; }
+
+/* Workspace-styled text fields draw their own focus ring (or sit in a container that does); the global focus
+   outline above would otherwise double it. */
+.font-ui :is(input, textarea):focus-visible {
+  outline: none;
+}
+
+.ws-dot-grid {
+  background-color: var(--ws-canvas);
+  background-image: radial-gradient(var(--ws-dot) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+}
+
+/* The ground of the workspace's side panels (sources on left, studio/map on right): elevated matte obsidian cards */
+.ws-panel {
+  border-radius: 20px;
+  border: 1px solid var(--ws-line);
+  background: var(--ws-panel);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(140%);
+  box-shadow: var(--ws-shadow-sm);
+}
+
+/* The center chat column: slightly deeper matte canvas so the side cards frame it cleanly */
+.ws-panel-center {
+  border-radius: 20px;
+  border: 1px solid var(--ws-line);
+  background: var(--ws-center-panel);
+  -webkit-backdrop-filter: blur(24px) saturate(130%);
+  backdrop-filter: blur(24px) saturate(130%);
+}
+/* The map fades out where it ends rather than stopping at a hard edge */
+.ws-fade-edges {
+  -webkit-mask-image:
+    linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent),
+    linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent),
+    linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 20px), transparent);
+  mask-composite: intersect;
+}
+
+.ws-ease {
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes wsIngestSweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+
+.ws-ingest-bar {
+  animation: wsIngestSweep 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+/* Home: suggested questions branch off the composer like edges on the knowledge map. The spine runs from the
+   composer down to the last question, each question hangs off it on a short stub with a node on the spine. */
+.home-branch-spine {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 19px;
+  width: 1px;
+  overflow: hidden;
+  background: var(--ws-line-strong);
+  transform-origin: top;
+  animation: homeBranchGrow 0.7s cubic-bezier(0.65, 0, 0.35, 1) var(--d, 0ms) backwards;
+}
+.home-branch.is-loading .home-branch-spine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  height: 40%;
+  background: var(--ws-accent);
+  animation: homeBranchSweep 1.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.home-branch-node {
+  position: absolute;
+  left: -4px;
+  top: 15px;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--ws-line-strong);
+  pointer-events: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  /* --lit (0 to 1) is set by useBranchPulse as the pulse passes this node */
+  border-color: color-mix(in srgb, var(--ws-accent) calc(var(--lit, 0) * 100%), var(--ws-line-strong));
+  background: color-mix(in srgb, var(--ws-accent) calc(var(--lit, 0) * 100%), var(--ws-solid));
+  box-shadow: 0 0 0 calc(var(--lit, 0) * 4px) color-mix(in srgb, var(--ws-accent) 22%, transparent);
+  transform: scale(calc(1 + var(--lit, 0) * 0.35));
+}
+.home-branch-node.is-root {
+  top: calc(50% + 8px - 4.5px);
+  border-color: var(--ws-accent);
+  background: var(--ws-accent);
+}
+/* The pulse runs down the spine; the trail is clipped by the spine itself. Both rest invisible. */
+.home-branch-pulse {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--ws-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ws-accent) 25%, transparent), 0 0 12px var(--ws-accent);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.home-branch-trail {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 40px;
+  background: linear-gradient(to bottom, transparent, var(--ws-accent));
+  opacity: 0;
+}
+.home-branch.is-loading .home-branch-pulse,
+.home-branch.is-loading .home-branch-trail { opacity: 0 !important; }
+
+/* ── App-wide motion ── one system for every page: home, sessions, workspace, auth card and popovers.
+   Intro: contents rise in from blur once per mount, in reading order; `--d` sets each element's delay (see
+   `introDelay` in lib/motion.ts). Fill is backwards only, so nothing is held after landing.
+   Press: a weighted hover and a physical press on controls. Both stand down under reduced motion. */
+.ui-in-up,
+.ui-in-card,
+.ui-in-left,
+.ui-in-pop,
+.ui-in-fade {
+  animation-duration: 1.05s, 0.75s;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1), cubic-bezier(0.33, 1, 0.68, 1);
+  animation-delay: var(--d, 0ms);
+  animation-fill-mode: backwards;
+}
+.ui-in-up { animation-name: uiInUp, uiInBlur; }
+.ui-in-left { animation-name: uiInLeft, uiInBlur; }
+.ui-in-pop { animation-name: uiInPop, uiInBlur; }
+.ui-in-card {
+  animation-name: uiInCard, uiInBlurCard;
+  animation-duration: 0.9s, 0.6s;
+}
+/* For whole panes (the workspace canvas), where moving the pane would read as layout shift */
+.ui-in-fade {
+  animation-name: uiInBlur;
+  animation-duration: 0.6s;
+  animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1);
+}
+@keyframes uiInUp { from { transform: translateY(10px); } }
+@keyframes uiInLeft { from { transform: translateX(-10px); } }
+@keyframes uiInPop { from { transform: scale(0.85); } }
+@keyframes uiInCard { from { transform: translateY(24px) scale(0.985); } }
+@keyframes uiInBlur { from { opacity: 0; filter: blur(4px); } }
+@keyframes uiInBlurCard { from { opacity: 0; filter: blur(6px); } }
+
+/* A caption that drops out from under the bar above it, such as the session title under the top bar. Short enough
+   to replay whenever the caption changes. */
+.ui-in-drop {
+  animation:
+    uiInDrop 0.7s var(--ui-ease) var(--d, 0ms) backwards,
+    uiInBlur 0.5s cubic-bezier(0.33, 1, 0.68, 1) var(--d, 0ms) backwards;
+}
+@keyframes uiInDrop { from { transform: translateY(-8px); } }
+
+
+/* Floating windows over the knowledge map open out of their launcher: give each a transform-origin at the
+   launcher's corner (origin-top-left and so on). Quicker than the intro, since people toggle them all the time. */
+.ui-in-window {
+  animation:
+    uiInWindow 0.5s var(--ui-ease) var(--d, 0ms) backwards,
+    uiInBlurCard 0.35s cubic-bezier(0.33, 1, 0.68, 1) var(--d, 0ms) backwards;
+}
+@keyframes uiInWindow { from { transform: scale(0.92); } }
+
+/* Mind map opening inside the Studio panel: smooth centered zoom-in entrance */
+.mindmap-zoom-in {
+  transform-origin: center center;
+  animation: mindmapZoomIn 360ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+@keyframes mindmapZoomIn {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+/* Pressable. Lists every property Tailwind's transition-colors does, so it can stand in for it. Uses the `scale`
+   property, which leaves Tailwind's translate and rotate utilities alone. */
+/* The press is quick and plain (150ms ease) so it tracks the finger; colours ease out over 200ms. */
+.ui-press {
+  transition:
+    scale 150ms ease,
+    color 200ms var(--ease-out-quart),
+    background-color 200ms var(--ease-out-quart),
+    border-color 200ms var(--ease-out-quart),
+    box-shadow 200ms var(--ease-out-quart),
+    opacity 200ms var(--ease-out-quart),
+    filter 200ms var(--ease-out-quart);
+}
+.ui-press:active:not(:disabled) { scale: var(--press-scale); }
+
+/* Hero headline: a deeper rise out of a heavier blur than `.ui-in-up`, for the one line that opens a page */
+.ui-in-hero { animation: uiInHero 0.9s var(--ease-out-quart) var(--d, 0ms) backwards; }
+@keyframes uiInHero { from { opacity: 0; filter: blur(7px); transform: translateY(20px); } }
+
+/* Narrow-screen sheets rise on the drawer curve instead of scaling out of their launcher */
+.ui-in-sheet { animation: uiInSheet 0.6s var(--ease-drawer) var(--d, 0ms) backwards; }
+@keyframes uiInSheet { from { opacity: 0; transform: translateY(32px); } }
+
+/* Menus, popovers, selects and tooltips (Radix, keyed off data-state and data-side). They grow out of their
+   trigger by 4% and 4px in 180ms and leave in 120ms. Give the element `origin-(--radix-…-transform-origin)`. */
+.ui-overlay { --ui-overlay-x: 0px; --ui-overlay-y: -4px; }
+.ui-overlay[data-side='top'] { --ui-overlay-y: 4px; }
+.ui-overlay[data-side='left'] { --ui-overlay-x: 4px; --ui-overlay-y: 0px; }
+.ui-overlay[data-side='right'] { --ui-overlay-x: -4px; --ui-overlay-y: 0px; }
+.ui-overlay:is([data-state='open'], [data-state='delayed-open'], [data-state='instant-open']) {
+  animation: uiOverlayIn 180ms var(--ease-out-cubic);
+}
+.ui-overlay[data-state='closed'] { animation: uiOverlayOut 120ms var(--ease-in-cubic) forwards; }
+@keyframes uiOverlayIn {
+  from { opacity: 0; transform: translate(var(--ui-overlay-x), var(--ui-overlay-y)) scale(0.96); }
+}
+@keyframes uiOverlayOut {
+  to { opacity: 0; transform: translate(var(--ui-overlay-x), var(--ui-overlay-y)) scale(0.96); }
+}
+
+/* Modal dialogs and their scrim. The dialog's centring uses Tailwind's `translate` property, so animating
+   `transform` here does not fight it. */
+.ui-dialog[data-state='open'] { animation: uiDialogIn 240ms var(--ease-out-quart); }
+.ui-dialog[data-state='closed'] { animation: uiDialogOut 150ms var(--ease-in-cubic) forwards; }
+@keyframes uiDialogIn { from { opacity: 0; transform: translateY(8px) scale(0.96); } }
+@keyframes uiDialogOut { to { opacity: 0; transform: translateY(4px) scale(0.98); } }
+.ui-scrim[data-state='open'] { animation: uiFadeIn 240ms var(--ease-out-quart); }
+.ui-scrim[data-state='closed'] { animation: uiFadeOut 150ms var(--ease-in-cubic) forwards; }
+@keyframes uiFadeIn { from { opacity: 0; } }
+@keyframes uiFadeOut { to { opacity: 0; } }
+
+/* Cards and notices that rise into a corner (the auth card, rate-limit notices). `--ui-rise-y` sets where they
+   come from: positive rises from below, negative drops from above. With data-state, they also sink away on close. */
+.ui-rise { animation: uiRiseIn 480ms var(--ease-out-quint) backwards; }
+.ui-rise[data-state='closed'] { animation: uiRiseOut 200ms var(--ease-in-cubic) forwards; }
+@keyframes uiRiseIn { from { opacity: 0; transform: translateY(var(--ui-rise-y, 16px)) scale(0.98); } }
+@keyframes uiRiseOut { to { opacity: 0; transform: translateY(calc(var(--ui-rise-y, 16px) * 0.75)); } }
+
+/* Arrow call to action (see components/ui/arrow-cta.tsx). On hover the arrow leaves on the right while a second
+   one slides in on the left and pushes the label over; the fill squashes a touch. The trailing arrow waits 80ms
+   on the way in and the leading one 80ms on the way out, so the two never cross. */
+.ui-cta {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  transition: scale 150ms ease;
+}
+.ui-cta:active:not(:disabled) { scale: var(--press-scale); }
+.ui-cta__bg {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  transition: transform 620ms var(--ease-cta), filter 620ms var(--ease-cta);
+}
+.ui-cta__label { position: relative; transition: transform 620ms var(--ease-cta); }
+.ui-cta__arrow {
+  position: absolute;
+  top: 50%;
+  display: inline-flex;
+  transition: transform 620ms var(--ease-cta);
+}
+.ui-cta__arrow--lead { left: 0; transform: translate(-100%, -50%); }
+.ui-cta__arrow--trail { right: 0; transform: translate(-14px, -50%); transition-delay: 80ms; }
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .ui-cta:is(:hover, :focus-visible) .ui-cta__bg { transform: scaleY(0.955); filter: brightness(1.1); }
+  .ui-cta:is(:hover, :focus-visible) .ui-cta__label { transform: translateX(22px); }
+  .ui-cta:is(:hover, :focus-visible) .ui-cta__arrow--lead { transform: translate(14px, -50%); transition-delay: 80ms; }
+  .ui-cta:is(:hover, :focus-visible) .ui-cta__arrow--trail { transform: translate(90%, -50%); transition-delay: 0ms; }
+}
+
+/* Diagram motion, for SVG sketches such as the empty knowledge map. Draw: a stroke draws on (give the element
+   pathLength="1"). Float: a node drifts a few pixels and back. Pulse ring: a ring breathes out from a node. */
+.ui-draw {
+  stroke-dasharray: 1;
+  animation: uiDraw 0.9s cubic-bezier(0.65, 0, 0.35, 1) var(--d, 0ms) backwards;
+}
+.ui-float { animation: uiFloat 6s ease-in-out var(--d, 0ms) infinite; }
+.ui-pulse-ring { animation: uiPulseRing 3.2s cubic-bezier(0.33, 1, 0.68, 1) infinite; }
+svg :is(.ui-in-pop, .ui-in-up, .ui-float, .ui-pulse-ring) {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes uiDraw { from { stroke-dashoffset: 1; } }
+@keyframes uiFloat { 50% { transform: translateY(-3px); } }
+@keyframes uiPulseRing {
+  from { transform: scale(0.8); opacity: 1; }
+  to { transform: scale(1.3); opacity: 0; }
+}
+
+.home-branch li:has(.home-branch-leaf:hover) .home-branch-node,
+.home-branch li:has(.home-branch-leaf:focus-visible) .home-branch-node {
+  border-color: var(--ws-accent);
+  background: var(--ws-accent);
+}
+.home-branch-leaf:focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: -2px;
+}
+
+@keyframes homeBranchGrow {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+@keyframes homeBranchSweep {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(250%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .animate-fade-in-up, .animate-spin-slow { animation: none; }
+  .ws-ingest-bar { animation: none; transform: none; width: 100% !important; opacity: 0.5; }
+  .ws-motion { transition: none !important; }
+  .home-branch-spine { animation: none; }
+  .ui-in-up, .ui-in-card, .ui-in-left, .ui-in-pop, .ui-in-fade, .ui-in-window, .ui-in-drop, .mindmap-zoom-in { animation: none; }
+  .ui-in-hero, .ui-in-sheet { animation: none; }
+  .ui-draw, .ui-float, .ui-pulse-ring { animation: none; }
+  .ui-press:active:not(:disabled), .ui-cta:active:not(:disabled) { scale: none; }
+  /* Overlays still need to read as appearing and leaving: a plain fade, no movement */
+  .ui-overlay:is([data-state='open'], [data-state='delayed-open'], [data-state='instant-open']),
+  .ui-dialog[data-state='open'],
+  .ui-rise { animation: uiFadeIn 150ms ease-out; }
+  .ui-overlay[data-state='closed'],
+  .ui-dialog[data-state='closed'],
+  .ui-rise[data-state='closed'] { animation: uiFadeOut 120ms ease-in forwards; }
+  .ui-cta:is(:hover, :focus-visible) .ui-cta__bg { filter: brightness(1.1); }
+  .home-branch.is-loading .home-branch-spine::after { animation: none; height: 100%; opacity: 0.5; }
+}
+
+/* ── Copilot answers ─────────────────────────────────────────────────────────────────────────────────────────
+   Reading text in an outlined card, like the answer on the visitor page: the reading serif, regular weight in the
+   body, generous leading, air between paragraph and bullets. Headings carry the hierarchy by size and weight. */
+.ws-prose .markdown-body {
+  font-family: var(--font-reading);
+  font-optical-sizing: auto;
+  font-size: 16px;
+  line-height: 1.7;
+  font-weight: 400;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+.ws-prose .markdown-body :is(p, ul, ol, li) { color: var(--ws-ink); }
+.ws-prose .markdown-body p { line-height: 1.7; margin: 0 0 1em; }
+.ws-prose .markdown-body > :last-child { margin-bottom: 0; }
+.ws-prose .markdown-body :is(ul, ol) { padding-left: 1.1rem; margin: 0 0 1em; }
+.ws-prose .markdown-body ol { list-style: decimal; }
+.ws-prose .markdown-body ul { list-style: disc; }
+.ws-prose .markdown-body li { margin-bottom: 0.5em; padding-left: 0.3em; }
+.ws-prose .markdown-body li:last-child { margin-bottom: 0; }
+.ws-prose .markdown-body li::marker { color: var(--ws-ink-faint); }
+.ws-prose .markdown-body :is(strong, b) { font-weight: inherit; color: inherit; }
+.ws-prose .markdown-body em { font-style: normal; }
+/* Source markers: [1][2] in the answer render as small numbered circles, in the interface face: they are controls
+   on the text, not part of it. Outlined at rest; filled orange while their passage card is open under them. */
+.ws-prose .markdown-body .ws-cite {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  height: 20px;
+  min-width: 20px;
+  margin: 0 2px 0 4px;
+  padding: 0 4px;
+  border: 1px solid var(--ws-line-strong);
+  border-radius: 9999px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ws-accent-ink);
+  vertical-align: middle;
+  transform: translateY(-2px);
+}
+.ws-prose .markdown-body .ws-cite + .ws-cite { margin-left: 1px; }
+/* A sentence's last word and its circles: they wrap together */
+.ws-prose .markdown-body .ws-cite-run { white-space: nowrap; }
+.ws-prose .markdown-body button.ws-cite {
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out-quart), border-color 160ms var(--ease-out-quart), color 160ms var(--ease-out-quart);
+}
+/* A 28px target around the 20px circle */
+.ws-prose .markdown-body button.ws-cite::after { content: ''; position: absolute; inset: -4px; }
+.ws-prose .markdown-body button.ws-cite:is(:hover, .is-active) {
+  border-color: var(--ws-accent);
+  background: var(--ws-accent);
+  color: var(--ws-on-accent);
+}
+.ws-prose .markdown-body button.ws-cite:focus-visible { outline: 2px solid var(--ws-accent); outline-offset: 1px; }
+.ws-prose .markdown-body :is(h1, h2, h3, h4) {
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  text-transform: none;
+  text-wrap: balance;
+  margin: 1.5em 0 0.45em;
+  color: var(--ws-ink);
+}
+.ws-prose .markdown-body :is(h1, h2) { font-size: 20px; }
+.ws-prose .markdown-body h3 { font-size: 17.5px; }
+.ws-prose .markdown-body h4 { font-size: 16px; }
+.ws-prose .markdown-body > :first-child { margin-top: 0; }
+/* Tables are data, not prose: back to the interface face, with figures that line up */
+.ws-prose .markdown-body blockquote { margin: 0 0 1em; }
+.ws-prose .markdown-body :is(th, td) { padding: 4px 16px 4px 0; text-align: left; vertical-align: top; }
+.ws-prose .markdown-body table { font-family: var(--font-ui); font-size: 13.5px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+/* An error is the app speaking, not a sourced answer */
+.ws-prose.is-error .markdown-body { font-family: var(--font-ui); font-size: 14.5px; }
+.ws-prose.is-error { border-left: 2px solid var(--ws-danger); padding-left: 12px; }
+.ws-prose.is-error .markdown-body p { color: var(--ws-ink-soft); }
+.ws-caret {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 4px;
+  border-radius: 9999px;
+  background: var(--ws-accent);
+  vertical-align: middle;
+  animation: wsCaret 1.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@keyframes wsCaret { 50% { opacity: 0.35; } }
+
+/* Agent steps: grayed out between the question and the answer, joined by a hairline */
+.ws-steps { display: flex; flex-direction: column; }
+.ws-step { position: relative; display: flex; gap: 10px; min-width: 0; padding-bottom: 10px; }
+.ws-step:last-child { padding-bottom: 0; }
+.ws-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 7.5px;
+  top: 20px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--ws-line);
+}
+.ws-step-icon {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  flex-shrink: 0;
+  color: var(--ws-ink-faint);
+  opacity: 0.8;
+}
+.ws-step-label { font-size: 12.5px; line-height: 20px; color: var(--ws-ink-faint); }
+.ws-step-label.is-active { color: var(--ws-ink-soft); }
+.ws-step-detail {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ws-ink-faint);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* The small section name inside an answer: Sources */
+.ws-answer-label { font-size: 12px; line-height: 18px; color: var(--ws-ink-faint); margin-bottom: 6px; }
+
+/* ── Pipeline strip (features/workspace/PipelineStrip.tsx) ── part of the visitor page's pipeline, while it runs:
+   stages on a hairline track, a pulse running along it, the stage under way lit and ringed. */
+.ws-pipe { --node: 30px; --loop-h: 14px; }
+.ws-pipe--md { --node: 40px; --loop-h: 22px; }
+.ws-pipe.has-loop { padding-top: var(--loop-h); }
+.ws-pipe-track {
+  position: absolute;
+  top: calc(var(--node) / 2);
+  left: calc(100% / (2 * var(--n)));
+  right: calc(100% / (2 * var(--n)));
+  height: 1px;
+  background: var(--ws-line-strong);
+}
+.ws-pipe-pulse {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  animation: mkPipeX 2.6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+.ws-pipe-dot {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--ws-accent);
+  box-shadow: 0 0 0 4px var(--ws-accent-wash), 0 0 12px var(--ws-accent);
+  transform: translate(-50%, -50%);
+}
+.ws-pipe-node {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--node);
+  height: var(--node);
+  border-radius: 9999px;
+  border: 1px solid var(--ws-line-strong);
+  color: var(--ws-ink-faint);
+  transition: border-color 300ms var(--ui-ease), color 300ms var(--ui-ease), background-color 300ms var(--ui-ease);
+}
+.ws-pipe-node.is-done {
+  border-color: color-mix(in srgb, var(--ws-accent) 55%, transparent);
+  color: var(--ws-accent-ink);
+}
+.ws-pipe-node.is-active {
+  border-color: var(--ws-accent);
+  color: var(--ws-accent-ink);
+  background-color: color-mix(in srgb, var(--ws-accent) 18%, var(--ws-solid));
+}
+.ws-pipe-node.is-active::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid var(--ws-accent);
+  animation: wsPipeRing 1.8s var(--ui-ease) infinite;
+}
+@keyframes wsPipeRing {
+  from { transform: scale(1); opacity: 0.7; }
+  to { transform: scale(1.55); opacity: 0; }
+}
+.ws-pipe-title { font-size: 12px; line-height: 1.3; color: var(--ws-ink-faint); transition: color 300ms var(--ui-ease); }
+.ws-pipe-title.is-active { color: var(--ws-ink); font-weight: 500; }
+/* The agent's retry, back to retrieval: faint until a retry happens, then the dashes run back along it */
+.ws-pipe-loop {
+  position: absolute;
+  top: calc(-1 * var(--loop-h));
+  height: calc(var(--loop-h) + 2px);
+  overflow: visible;
+  pointer-events: none;
+}
+.ws-pipe-loop path {
+  stroke: var(--ws-line-strong);
+  stroke-width: 1.25;
+  stroke-dasharray: 3 4;
+  transition: stroke 300ms var(--ui-ease);
+}
+.ws-pipe-loop.is-live path { stroke: var(--ws-accent); animation: wsPipeDash 0.9s linear infinite; }
+@keyframes wsPipeDash { to { stroke-dashoffset: -7; } }
+
+/* ── Workspace scenes (features/workspace/WorkspaceBackdrop.tsx) ── fixed landscapes between body's photo and its
+   pixel mesh. The one coming in fades in over the one going out (.is-under), which then drops away unseen. The
+   brighter ones carry a scrim, so the map's labels and the light ink on the canvas still read. */
+.ws-scenes {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.ws-scene {
+  --ws-scene-scrim: 0;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0;
+  background-size: cover;
+  background-repeat: no-repeat;
+  transition: opacity 1600ms cubic-bezier(0.45, 0, 0.25, 1);
+}
+.ws-scene.is-under { z-index: 1; opacity: 1; transition: none; }
+.ws-scene.is-on { z-index: 2; opacity: 1; }
+.ws-scene::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    rgba(10, 9, 9, calc(var(--ws-scene-scrim) * 1.4)) 0%,
+    rgba(10, 9, 9, var(--ws-scene-scrim)) 45%,
+    rgba(10, 9, 9, calc(var(--ws-scene-scrim) * 0.8)) 100%
+  );
+}
+/* The meadow matches body's own photo */
+.ws-scene--meadow { filter: brightness(1.15) saturate(1.05); }
+.ws-scene--forest { --ws-scene-scrim: 0.12; }
+.ws-scene--butte { --ws-scene-scrim: 0.3; }
+.ws-scene--ridges { --ws-scene-scrim: 0.38; }
+.ws-scene--valley { --ws-scene-scrim: 0.3; }
+
+/* The workspace's calmer ground (WorkspaceBackdrop adds .ws-calm): the same scene and pixel mesh, over a darker scrim
+   so panels and the text on them read cleanly */
+body.ws-calm::after {
+  background:
+    url('../assets/backgrounds/dither-mesh.png') 0 0 / 256px 256px repeat,
+    rgba(3, 5, 9, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-scene { transition-duration: 200ms; }
+  .ws-pipe-pulse, .ws-pipe-node.is-active::after, .ws-pipe-loop.is-live path { animation: none; }
+}
+
+/* A cited sentence. Quiet at rest (its circles already mark it as cited); washed in the accent while the passage
+   card of one of its circles is open. */
+.ws-prose .ws-claim {
+  border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition: background-color 160ms var(--ease-out-quart);
+}
+.ws-prose .ws-claim.is-active { background: var(--ws-accent-wash); }
+.ws-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  color: var(--ws-ink-faint);
+  cursor: pointer;
+}
+.ws-icon-btn:hover { background: var(--ws-card-hover); color: var(--ws-ink); }
+.ws-icon-btn:focus-visible { outline: 2px solid var(--ws-accent); outline-offset: 1px; }
+
+/* Relations: concept pill, the relation and an arrow in the relation's colour, concept pill; wraps when narrow */
+.ws-relation { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.ws-concept {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 10px;
+  border: 1px solid var(--ws-line);
+  border-radius: 9999px;
+  background: var(--ws-card);
+  font-size: 12.5px;
+  line-height: 20px;
+  color: var(--ws-ink);
+}
+.ws-concept.is-linked { cursor: pointer; }
+.ws-concept.is-linked:hover { border-color: var(--ws-accent); background: var(--ws-accent-wash); }
+.ws-relation-edge { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; font-size: 11.5px; line-height: 16px; white-space: nowrap; }
+
+/* Research threads */
+.ws-thread { display: flex; align-items: baseline; gap: 12px; min-width: 0; padding: 4px 0; }
+.ws-thread-ask {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-width: 0;
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ws-ink-soft);
+  cursor: pointer;
+}
+.ws-thread-ask:hover { color: var(--ws-ink); }
+.ws-thread-ask:focus-visible { outline: 2px solid var(--ws-accent); outline-offset: 2px; border-radius: 4px; }
+.ws-thread-ask:disabled { cursor: not-allowed; opacity: 0.55; }
+/* "Gap" or "Tension" at the end of a thread's row */
+.ws-thread-kind { flex-shrink: 0; margin-left: auto; font-size: 12px; line-height: 18px; white-space: nowrap; color: var(--ws-ink-faint); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-caret { animation: none; }
+  .ws-prose .ws-claim, .ws-prose .markdown-body button.ws-cite { transition: none; }
+}
+
+/* ── Scroll reveals ──────────────────────────────────────────────────────────────────────────────────────── */
+/* The scroll-triggered sibling of the intro motion above, for the visitor page: same curves, but it plays when
+   the element first scrolls into view (see marketing/Reveal.tsx) instead of on mount.
+   `.ui-reveal` rises 32px and fades in once. A `.ui-reveal-group` gains `is-in` in view, and its `.ui-reveal-*`
+   children rise from blur to sharp by their own `--d` delays; `.ui-reveal-draw` strokes draw on. */
+.ui-reveal {
+  opacity: 0;
+  transform: translateY(32px);
+  transition: opacity 700ms var(--ui-ease), transform 700ms var(--ui-ease);
+}
+.ui-reveal.is-visible { opacity: 1; transform: none; }
+
+.ui-reveal-up,
+.ui-reveal-left,
+.ui-reveal-pop,
+.ui-reveal-card,
+.ui-reveal-fade {
+  transition-property: transform, opacity, filter;
+  transition-duration: 1.05s, 0.75s, 0.75s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1), cubic-bezier(0.33, 1, 0.68, 1), cubic-bezier(0.33, 1, 0.68, 1);
+  transition-delay: var(--d, 0ms);
+}
+.ui-reveal-card { transition-duration: 0.9s, 0.6s, 0.6s; }
+.ui-reveal-draw {
+  stroke-dasharray: 1 2;
+  transition: stroke-dashoffset 0.7s cubic-bezier(0.65, 0, 0.35, 1) var(--d, 0ms);
+}
+svg .ui-reveal-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ui-reveal-group:not(.is-in) .ui-reveal-up { opacity: 0; transform: translateY(10px); filter: blur(4px); }
+  .ui-reveal-group:not(.is-in) .ui-reveal-left { opacity: 0; transform: translateX(-10px); filter: blur(4px); }
+  .ui-reveal-group:not(.is-in) .ui-reveal-pop { opacity: 0; transform: scale(0.85); filter: blur(4px); }
+  .ui-reveal-group:not(.is-in) .ui-reveal-card { opacity: 0; transform: translateY(24px) scale(0.985); filter: blur(6px); }
+  .ui-reveal-group:not(.is-in) .ui-reveal-fade { opacity: 0; filter: blur(4px); }
+  .ui-reveal-group:not(.is-in) .ui-reveal-draw { stroke-dashoffset: 1; }
+}
+
+/* Source types row: each type lights up orange in turn, then the row rests */
+.is-live .source-type svg {
+  animation: sourceTypeLit 6s cubic-bezier(0.33, 1, 0.68, 1) infinite;
+  animation-delay: calc(var(--i, 0) * 0.8s);
+}
+.is-paused .source-type svg { animation-play-state: paused; }
+@keyframes sourceTypeLit {
+  0%, 24%, 100% { color: var(--ws-ink-soft); transform: none; }
+  6%, 14% { color: var(--ws-accent-ink); transform: translateY(-2px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-reveal { transform: none; }
+  .is-live .source-type svg { animation: none; }
+}
+
+/* ── Visitor page (features/marketing/MarketingPage.tsx) ─────────────────────────────────────────────────────── */
+/* Figure faces are filled with the page colour so outlined shapes hide what is behind them; strokes sit a step
+   brighter than --ws-line-strong so the line drawings read on the dimmed landscapes. */
+.mk-page {
+  --mk-face: rgba(12, 11, 11, 0.94);
+  --mk-stroke: rgba(255, 255, 255, 0.32);
+  --mk-footer: rgba(10, 9, 9, 0.55);
+  --mk-scrim: 10, 9, 9;
+}
+
+/* Scenes: one fixed landscape per part of the page, crossfading as the reader scrolls (SceneBackdrop.tsx). Each is
+   dimmed by its own scrim: near-solid behind the line drawings, lifting at the end so the last landscape shows. */
+.mk-scene {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background-color: rgb(var(--mk-scrim));
+  background-size: cover;
+  background-repeat: no-repeat;
+  transition: opacity 900ms var(--ui-ease);
+}
+.mk-scene.is-on { opacity: 1; }
+.mk-scene::before,
+.mk-scene::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.mk-scene::after {
+  background: url('../assets/backgrounds/dither-mesh.png') 0 0 / 256px 256px repeat;
+  image-rendering: pixelated;
+}
+.mk-scene--ridges::after { display: none; }
+.mk-scene--forest::before,
+.mk-scene--butte::before {
+  background: linear-gradient(
+    to bottom,
+    rgba(var(--mk-scrim), 0.86) 0%,
+    rgba(var(--mk-scrim), 0.7) 50%,
+    rgba(var(--mk-scrim), 0.82) 100%
+  );
+}
+.mk-scene--ridges::before {
+  background: linear-gradient(
+    to bottom,
+    rgba(var(--mk-scrim), 0.82) 0%,
+    rgba(var(--mk-scrim), 0.5) 32%,
+    rgba(var(--mk-scrim), 0.22) 58%,
+    rgba(var(--mk-scrim), 0.5) 100%
+  );
+}
+
+/* Feature pictures fade out at the bottom edge, as if they continue below */
+.mk-fade-bottom {
+  mask-image: linear-gradient(to bottom, #000 72%, transparent);
+}
+
+/* Pipeline pulse: runs down the track on phones and across it on wide screens, once the diagram is live. The
+   wrapper is as long as the track, so translating it by 100% carries the dot from end to end. */
+.mk-pipe-pulse {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+.mk-pipe-dot {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--ws-accent);
+  box-shadow: 0 0 0 5px var(--ws-accent-wash), 0 0 14px var(--ws-accent);
+  transform: translate(-50%, -50%);
+}
+.is-live .mk-pipe-pulse { animation: mkPipeY 5.4s cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+.is-paused .mk-pipe-pulse { animation-play-state: paused; }
+@container (min-width: 760px) {
+  .mk-pipe-dot { left: 0; top: 50%; }
+  .is-live .mk-pipe-pulse { animation-name: mkPipeX; }
+}
+@keyframes mkPipeY {
+  0% { transform: translateY(0); opacity: 0; }
+  6%, 84% { opacity: 1; }
+  92%, 100% { transform: translateY(100%); opacity: 0; }
+}
+@keyframes mkPipeX {
+  0% { transform: translateX(0); opacity: 0; }
+  6%, 84% { opacity: 1; }
+  92%, 100% { transform: translateX(100%); opacity: 0; }
+}
+
+/* A source being read, in the sources picture */
+.mk-indeterminate { animation: mkIndeterminate 1.6s cubic-bezier(0.65, 0, 0.35, 1) infinite; }
+.is-paused .mk-indeterminate { animation-play-state: paused; }
+@keyframes mkIndeterminate {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(200%); }
+}
+
+/* The footer's oversized name, cut off by the bottom edge */
+.mk-footer-mark {
+  font-size: clamp(76px, 19vw, 260px);
+  margin-bottom: -0.1em;
+  color: transparent;
+  -webkit-text-stroke: 1px var(--mk-stroke);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--ws-accent) 22%, transparent), transparent 85%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mk-scene { transition-duration: 200ms; }
+  .is-live .mk-pipe-pulse, .mk-indeterminate { animation: none; }
+  .mk-indeterminate { transform: translateX(50%); }
+}

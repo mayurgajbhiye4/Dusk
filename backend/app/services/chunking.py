@@ -1,4 +1,19 @@
-from typing import List
+_SEPARATORS = ("\n\n", "\n", " ")
+
+
+def _find_break_point(text: str, start: int, end: int) -> int:
+    """Find the rightmost preferred separator in text[start:end], falling back to end."""
+    for sep in _SEPARATORS:
+        break_point = text.rfind(sep, start, end)
+        if break_point > start:
+            return break_point
+    return end
+
+
+def _next_start(start: int, break_point: int, overlap: int) -> int:
+    """Advance start accounting for overlap while guaranteeing strictly monotonic progress."""
+    candidate = break_point - overlap if break_point > start + overlap else break_point
+    return max(candidate, start + 1)
 
 
 def chunk_text(
@@ -7,11 +22,11 @@ def chunk_text(
     overlap: int = 200,
     chunk_size: int | None = None,
     chunk_overlap: int | None = None,
-) -> List[str]:
+) -> list[str]:
     """
     Split text into overlapping chunks using a simple character-based approach.
     Prioritizes splitting on double newlines, then single newlines, then spaces.
-    
+
     In a full production environment, this should use a proper tokenizer
     like tiktoken or LangChain's RecursiveCharacterTextSplitter.
     """
@@ -36,37 +51,11 @@ def chunk_text(
                 chunks.append(final_chunk)
             break
 
-        # Try to find a good break point
-        break_point = -1
-        
-        # 1. Look for double newline
-        break_point = text.rfind("\n\n", start, end)
-        
-        # 2. Look for single newline if no double newline found
-        if break_point == -1 or break_point <= start:
-            break_point = text.rfind("\n", start, end)
-            
-        # 3. Look for space if no newline found
-        if break_point == -1 or break_point <= start:
-            break_point = text.rfind(" ", start, end)
-
-        # 4. Force split if no good break point found
-        if break_point == -1 or break_point <= start:
-            break_point = end
-
+        break_point = _find_break_point(text, start, end)
         chunk = text[start:break_point].strip()
         if chunk:
             chunks.append(chunk)
 
-        # Move start forward, accounting for overlap and ensuring strict progress
-        prev_start = start
-        if break_point > start + overlap:
-            start = break_point - overlap
-        else:
-            start = break_point
-
-        # Guarantee strictly monotonic progress to prevent infinite loop / memory exhaustion
-        if start <= prev_start:
-            start = prev_start + 1
+        start = _next_start(start, break_point, overlap)
 
     return chunks

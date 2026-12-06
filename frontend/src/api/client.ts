@@ -1,8 +1,12 @@
 import axios from 'axios';
+import { rateLimitManager } from '@/lib/rateLimitManager';
+import { notifySessionExpired } from '@/features/auth/authEvents';
 
-// Create a base client using the Vite proxy
+// Base URL: empty in dev (uses Vite proxy), set VITE_API_BASE_URL in production (e.g. Cloud Run URL)
+export const API_BASE_URL = `${(import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')}/api/v1`;
+
 export const apiClient = axios.create({
-  baseURL: '/api/v1',
+  baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -20,17 +24,21 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Intercept responses to handle global errors (e.g., 401 Unauthorized)
+// Intercept responses to handle global errors (401 Unauthorized, 429 Rate Limits)
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      // Clear token and redirect to login if unauthorized
+      // A stored token that is rejected has expired: drop it and ask to log in again over the current page.
+      // Requests made while signed out just fail; visitors are never interrupted by the dialog.
+      const hadToken = localStorage.getItem('airw_token') !== null;
       localStorage.removeItem('airw_token');
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/register') {
-        window.location.href = '/login';
-      }
+      if (hadToken) notifySessionExpired();
+    } else if (error.response?.status === 429) {
+      // Show the rate limit popup beside whatever started the request
+      rateLimitManager.notify(error);
     }
     return Promise.reject(error);
   }
 );
+

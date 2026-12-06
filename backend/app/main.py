@@ -12,12 +12,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+import app.db.models  # noqa: F401 — registers all models on Base.metadata
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.core.logging import RequestLoggingMiddleware, get_logger, setup_logging
 from app.db.base import Base
-import app.db.models  # noqa: F401 — registers all models on Base.metadata
 from app.db.session import engine
 
 logger = get_logger(__name__)
@@ -42,10 +42,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error("Failed to initialize database tables", error=str(e))
         raise
 
-    yield
-
-    await engine.dispose()
-    logger.info("Shutting down AI Research Workspace")
+    try:
+        yield
+    finally:
+        await engine.dispose()
+        logger.info("Shutting down AI Research Workspace")
 
 
 app = FastAPI(
@@ -58,8 +59,9 @@ app = FastAPI(
 )
 
 # ---------------------------------------------------------------------------
-# CORS
+# Middleware (CORSMiddleware added last so it runs outermost)
 # ---------------------------------------------------------------------------
+app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
@@ -67,7 +69,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(RequestLoggingMiddleware)
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +83,7 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
         detail=exc.message,
         path=str(request.url),
     )
+    headers = getattr(exc, "headers", None)
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -91,6 +93,7 @@ async def app_exception_handler(request: Request, exc: AppException) -> JSONResp
                 "details": exc.details,
             }
         },
+        headers=headers if headers else None,
     )
 
 

@@ -1,46 +1,42 @@
-import { useState, useEffect } from 'react';
-import { Outlet, Navigate } from 'react-router-dom';
+import { Outlet, Navigate, useLocation } from 'react-router-dom';
 import TopBar from './TopBar';
-import Sidebar from './Sidebar';
 import { useAuth } from '@/features/auth/useAuth';
 
 export default function AppShell() {
   const { isAuthenticated, isLoading } = useAuth();
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [isMobile, setIsMobile] = useState(false);
-
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)');
-    const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches);
-    setIsMobile(mq.matches);
-    mq.addEventListener('change', handler);
-    return () => mq.removeEventListener('change', handler);
-  }, []);
+  const location = useLocation();
 
   if (isLoading) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[#09090B] text-[#A1A1AA] text-sm">
+      <div className="flex h-screen items-center justify-center text-muted-foreground text-sm">
         Loading...
       </div>
     );
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/" replace />;
+  }
+
+  // Check if we are on a single-session chat page: e.g. /sessions/:sessionId
+  const isChatSession = location.pathname.startsWith('/sessions/') && location.pathname !== '/sessions';
+
+  if (isChatSession) {
+    return (
+      <div className="h-screen w-screen overflow-hidden text-foreground flex flex-col">
+        <TopBar />
+        <main className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
+          <Outlet />
+        </main>
+      </div>
+    );
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#09090B]">
-      <TopBar onMenuClick={() => setSidebarOpen(!sidebarOpen)} />
-
-      <Sidebar
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-        isMobile={isMobile}
-      />
-
-      <main className="flex-1 h-screen pt-16 overflow-auto bg-[#09090B] md:pl-[260px]">
-        <div className="p-4 md:p-8 max-w-[1200px] mx-auto">
+    <div className="min-h-screen text-foreground flex flex-col">
+      <TopBar />
+      <main className="flex-1 min-h-0 w-full">
+        <div className="p-4 sm:p-6 max-w-6xl mx-auto w-full">
           <Outlet />
         </div>
       </main>
