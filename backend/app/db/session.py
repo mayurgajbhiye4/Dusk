@@ -5,14 +5,21 @@ Uses asyncpg as the PostgreSQL driver with SQLAlchemy 2.x async engine.
 """
 
 from collections.abc import AsyncGenerator
+from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
 
 _connect_args = (
-    # Supabase Supavisor Transaction Pooler (port 6543) does not support asyncpg prepared statements.
-    {"statement_cache_size": 0}
+    # Supabase Supavisor Transaction Pooler (port 6543) does not support shared named prepared
+    # statements across connections: disable both asyncpg and SQLAlchemy statement caches and
+    # use unique statement names so SQLAlchemy's dialect never collides on __asyncpg_stmt_1__.
+    {
+        "statement_cache_size": 0,
+        "prepared_statement_cache_size": 0,
+        "prepared_statement_name_func": lambda: f"__asyncpg_{uuid4()}__",
+    }
     if settings.DATABASE_URL.startswith("postgresql+asyncpg")
     else {}
 )
