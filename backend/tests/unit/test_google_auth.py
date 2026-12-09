@@ -95,7 +95,9 @@ async def test_config_enabled(async_client: AsyncClient, google_enabled):
     assert res.json()["data"] == {"enabled": True, "client_id": CLIENT_ID}
 
 
-async def test_config_cache_headers_dev_vs_prod(async_client: AsyncClient, monkeypatch, google_enabled):
+async def test_config_cache_headers_dev_vs_prod(
+    async_client: AsyncClient, monkeypatch, google_enabled
+):
     monkeypatch.setattr(settings, "APP_ENV", "development")
     monkeypatch.setattr(settings, "DEBUG", True)
     dev_res = await async_client.get("/api/v1/auth/google/config")
