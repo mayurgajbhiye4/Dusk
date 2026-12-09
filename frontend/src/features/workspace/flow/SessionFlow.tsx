@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { Maximize2, Minimize2, Network, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Layers, Maximize2, MessageSquare, Minimize2, Network, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AddSourceApi } from '../canvas/addSourceOptions';
 import { useMediaQuery, type PagedSources } from '../useWorkspaceData';
@@ -20,6 +20,7 @@ import {
 import FlowSources, { type FlowRow, type SidebarHistoryProps } from './FlowSources';
 
 export type StudioMode = 'normal' | 'collapsed' | 'expanded';
+export type MobileWorkspaceTab = 'sources' | 'chat' | 'studio';
 
 interface SessionFlowProps {
   rows: FlowRow[];
@@ -73,6 +74,9 @@ interface SessionFlowProps {
   onDismissPending: (tempId: string) => void;
   sessionId: string | null;
   onSourceRemoved: (sourceId: string) => void;
+  /** Controlled active tab on mobile/narrow viewports (< 1024px). */
+  mobileTab?: MobileWorkspaceTab;
+  onMobileTabChange?: (tab: MobileWorkspaceTab) => void;
 }
 
 function StudioCollapsedRail({ onExpand }: Readonly<{ onExpand: () => void }>) {
@@ -141,9 +145,12 @@ export default function SessionFlow(props: Readonly<SessionFlowProps>) {
   const studioExpanded = studioMode === 'expanded';
   const wide = useMediaQuery('(min-width: 1024px)');
   const roomy = useMediaQuery(DOCKED_QUERY);
+  const [localMobileTab, setLocalMobileTab] = useState<MobileWorkspaceTab>('chat');
+  const activeMobileTab = props.mobileTab ?? localMobileTab;
+  const setActiveMobileTab = props.onMobileTabChange ?? setLocalMobileTab;
 
   const studio = (
-    <div className={cn('relative min-h-0', wide ? 'h-full w-full' : 'h-[520px] shrink-0')}>
+    <div className="relative h-full min-h-0 w-full">
       {wide && studioCollapsed && onToggleStudioCollapse && (
         <StudioCollapsedRail onExpand={onToggleStudioCollapse} />
       )}
@@ -218,10 +225,7 @@ export default function SessionFlow(props: Readonly<SessionFlowProps>) {
     <section
       id="ws-window-copilot"
       aria-label="Research Chat"
-      className={cn(
-        'ws-panel-center relative flex min-h-0 flex-col overflow-hidden',
-        wide ? 'h-full w-full' : 'min-h-[540px] flex-1'
-      )}
+      className="ws-panel-center relative flex h-full min-h-0 w-full flex-col overflow-hidden"
     >
       {chat}
     </section>
@@ -248,8 +252,9 @@ export default function SessionFlow(props: Readonly<SessionFlowProps>) {
       sessionId={props.sessionId}
       onSourceRemoved={props.onSourceRemoved}
       wide={wide}
-      collapsed={props.sourcesCollapsed}
-      onToggleCollapse={props.onToggleSourcesCollapse}
+      fillHeight={!wide}
+      collapsed={wide ? props.sourcesCollapsed : false}
+      onToggleCollapse={wide ? props.onToggleSourcesCollapse : undefined}
       history={props.history}
       historyExpanded={props.historyExpanded}
       onToggleHistoryExpanded={props.onToggleHistoryExpanded}
@@ -261,13 +266,62 @@ export default function SessionFlow(props: Readonly<SessionFlowProps>) {
   const inset = { padding: `${CONTENT_TOP}px ${EDGE}px ${EDGE}px` };
 
   if (!wide) {
+    const mobileTabs: Array<{ id: MobileWorkspaceTab; label: string; icon: typeof MessageSquare; badge?: number }> = [
+      { id: 'sources', label: 'Sources', icon: Layers, badge: props.totalSources > 0 ? props.totalSources : undefined },
+      { id: 'chat', label: 'Chat', icon: MessageSquare },
+      { id: 'studio', label: 'Studio', icon: Network },
+    ];
     return (
-      <div className="sidebar-scroll absolute inset-0 overflow-y-auto" style={inset}>
-        <div className="relative flex min-h-full flex-col" style={{ gap: GAP }}>
-          {sources}
-          {centerChat}
-          {studio}
+      <div className="absolute inset-0 flex flex-col gap-2.5 px-3 pb-[max(12px,env(safe-area-inset-bottom))] pt-[68px] sm:gap-3 sm:px-4 sm:pb-4 sm:pt-[76px]">
+        <div className="relative min-h-0 flex-1">
+          <div className={cn('h-full w-full', activeMobileTab !== 'sources' && 'hidden')}>
+            {sources}
+          </div>
+          <div className={cn('h-full w-full', activeMobileTab !== 'chat' && 'hidden')}>
+            {centerChat}
+          </div>
+          <div className={cn('h-full w-full', activeMobileTab !== 'studio' && 'hidden')}>
+            {studio}
+          </div>
         </div>
+
+        <nav
+          aria-label="Workspace panels"
+          className="flex shrink-0 justify-center"
+        >
+          <div
+            role="tablist"
+            aria-label="Switch workspace panel"
+            className="grid w-full max-w-[380px] grid-cols-3 gap-1 rounded-full border border-[var(--ws-line)] glass p-1"
+          >
+            {mobileTabs.map(({ id, label, icon: Icon, badge }) => {
+              const active = activeMobileTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveMobileTab(id)}
+                  className={cn(
+                    'ui-press flex h-9 items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors cursor-pointer',
+                    active
+                      ? 'bg-[var(--ws-accent-wash)] text-[var(--ws-accent-ink)] ring-1 ring-inset ring-[var(--ws-accent)]/40'
+                      : 'text-[var(--ws-ink-soft)] hover:text-[var(--ws-ink)]'
+                  )}
+                >
+                  <Icon size={15} aria-hidden />
+                  <span>{label}</span>
+                  {badge !== undefined && (
+                    <span className="rounded-full bg-[var(--ws-card)] px-1.5 py-0.5 text-[10.5px] leading-none tabular-nums text-[var(--ws-ink-soft)]">
+                      {badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       </div>
     );
   }

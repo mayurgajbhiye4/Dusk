@@ -13,13 +13,13 @@ const SOURCE_TYPES: Array<{ kind: SourceKind; label: string }> = [
 /** The source types Dusk reads, with the workspace's own icons; they light up one at a time, on a loop. */
 export default function SourceTypesRow({ className }: Readonly<{ className?: string }>) {
   return (
-    <Reveal stagger storyDelay={1200} className={`glass flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl px-6 py-2.5 text-sm text-[var(--ws-ink-soft)] ${className ?? ''}`}>
-      <ul className="flex flex-wrap items-center justify-[inherit] gap-x-6 gap-y-3" aria-label="Source types Dusk reads">
+    <Reveal stagger storyDelay={1200} className={`glass inline-flex max-w-full flex-wrap items-center justify-center gap-x-4 gap-y-2 rounded-2xl px-4 py-2.5 text-[13px] text-[var(--ws-ink-soft)] sm:rounded-full sm:gap-x-6 sm:gap-y-3 sm:px-6 sm:text-sm ${className ?? ''}`}>
+      <ul className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 sm:gap-x-6 sm:gap-y-3" aria-label="Source types Dusk reads">
         {SOURCE_TYPES.map(({ kind, label }, i) => {
           const TypeIcon = KIND_ICON[kind];
           return (
-            <li key={kind} className="source-type flex items-center gap-2" style={{ '--i': i } as CSSProperties}>
-              <TypeIcon size={18} aria-hidden />
+            <li key={kind} className="source-type flex items-center gap-1.5 sm:gap-2" style={{ '--i': i } as CSSProperties}>
+              <TypeIcon size={16} className="shrink-0 sm:h-[18px] sm:w-[18px]" aria-hidden />
               {label}
             </li>
           );

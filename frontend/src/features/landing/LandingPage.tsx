@@ -52,7 +52,7 @@ export default function LandingPage() {
 
   return (
     <TooltipProvider delayDuration={150}>
-      <div className="relative w-screen h-screen max-h-screen overflow-hidden bg-transparent text-[var(--text-primary)] flex flex-col transition-colors">
+      <div className="relative w-full h-dvh max-h-dvh overflow-hidden bg-transparent text-[var(--text-primary)] flex flex-col transition-colors">
         {isAuthenticated ? (
           <UnifiedWorkspace
             sessionId={activeSessionId}

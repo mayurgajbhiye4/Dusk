@@ -29,11 +29,16 @@ export function SunMark({ size = 18, className }: Readonly<{ size?: number; clas
  * The Dusk name in Geist after the sun mark. The same mark on the visitor page, the workspace and the 404
  * page.
  */
-export default function Wordmark({ className }: Readonly<{ className?: string }>) {
+export default function Wordmark({
+  className,
+  hideLabelOnMobile = false,
+}: Readonly<{ className?: string; hideLabelOnMobile?: boolean }>) {
   return (
     <span className={cn('flex items-center gap-2', className)}>
       <SunMark />
-      <span className="font-wordmark text-[20px] font-bold leading-none">Dusk</span>
+      <span className={cn('font-wordmark text-[20px] font-bold leading-none', hideLabelOnMobile && 'hidden sm:inline')}>
+        Dusk
+      </span>
     </span>
   );
 }

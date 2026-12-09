@@ -227,11 +227,12 @@ export default function SourceMapDiagram() {
     onMouseLeave: () => setActive(null),
     onFocus: () => setActive(i),
     onBlur: () => setActive(null),
+    onClick: () => setActive((prev) => (prev === i ? null : i)),
   });
 
   return (
     <figure ref={figureRef} aria-label="Example: Dusk answers a question from five sources" className={cn('ui-reveal-group @container', inView && 'is-in')}>
-      <div ref={stageRef} className="relative grid gap-6 @min-[600px]:h-[440px] @min-[600px]:grid-cols-[30%_16%_54%] @min-[600px]:gap-0">
+      <div ref={stageRef} className="relative grid gap-4 @min-[600px]:h-[440px] @min-[600px]:grid-cols-[30%_16%_54%] @min-[600px]:gap-0">
         {/* Beams, wide layout only. Each has a muted base that draws on in the intro, and an accent copy on top
             whose opacity carries the highlight. The pulse rides the beam the story is checking. */}
         {size.w > 0 && (
@@ -277,30 +278,30 @@ export default function SourceMapDiagram() {
         )}
 
         {/* Sources, drawn like the rows under a copilot answer */}
-        <ul className="relative flex flex-wrap gap-2 @min-[600px]:grid @min-[600px]:grid-cols-1 @min-[600px]:grid-rows-5 @min-[600px]:gap-0" aria-label="Sources">
+        <ul className="relative grid grid-cols-1 gap-2 @min-[600px]:grid-rows-5 @min-[600px]:gap-0" aria-label="Sources">
           {SOURCES.map((source, i) => {
             const KindIcon = KIND_ICON[source.kind];
             const color = kindColor(source.kind);
             return (
-              <li key={source.title} className="ui-reveal-left flex items-center" style={delay(i * 70)}>
+              <li key={source.title} className="ui-reveal-left flex min-w-0 items-center" style={delay(i * 70)}>
                 <div
                   className={cn(
-                    'flex w-full min-w-0 items-center gap-2.5 rounded-full border glass py-2.5 pl-4 pr-3.5 transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                    'flex w-full min-w-0 items-center gap-2.5 rounded-full border glass py-2 pl-3.5 pr-3.5 transition-colors duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] @min-[600px]:py-2.5 @min-[600px]:pl-4',
                     lit === i ? 'border-[var(--ws-accent)]' : 'border-[var(--ws-line)]'
                   )}
                   {...focusProps(i)}
                 >
                   <span className="w-5 shrink-0 text-[12px] font-semibold tabular-nums text-[var(--ws-ink-faint)]">[{i + 1}]</span>
                   <span
-                    className="hidden h-7 w-7 shrink-0 place-items-center rounded-full @min-[600px]:grid"
+                    className="grid h-6 w-6 shrink-0 place-items-center rounded-full @min-[600px]:h-7 @min-[600px]:w-7"
                     style={{ backgroundColor: `color-mix(in srgb, ${color} 14%, transparent)`, color }}
                     aria-hidden
                   >
-                    <KindIcon size={14} />
+                    <KindIcon size={13} className="@min-[600px]:h-[14px] @min-[600px]:w-[14px]" />
                   </span>
-                  <span className="min-w-0">
+                  <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-semibold">{source.title}</span>
-                    <span className="hidden truncate text-[12px] text-[var(--ws-ink-faint)] @min-[600px]:block">{source.origin}</span>
+                    <span className="block truncate text-[11.5px] text-[var(--ws-ink-faint)] @min-[600px]:text-[12px]">{source.origin}</span>
                   </span>
                 </div>
               </li>
@@ -309,26 +310,28 @@ export default function SourceMapDiagram() {
         </ul>
 
         {/* Knowledge map hub */}
-        <div className="relative flex items-center justify-center">
-          <div className="ui-reveal-pop flex flex-col items-center gap-2" style={delay(640)}>
-            <div ref={hubRef} className="h-24 w-24 rounded-full border border-[var(--ws-line-strong)] glass p-3">
+        <div className="relative flex flex-col items-center justify-center gap-2 @min-[600px]:gap-0">
+          <span className="h-4 w-px bg-[var(--ws-line-strong)] @min-[600px]:hidden" aria-hidden />
+          <div className="ui-reveal-pop flex flex-col items-center gap-1.5 @min-[600px]:gap-2" style={delay(640)}>
+            <div ref={hubRef} className="h-20 w-20 rounded-full border border-[var(--ws-line-strong)] glass p-2.5 @min-[600px]:h-24 @min-[600px]:w-24 @min-[600px]:p-3">
               <KnowledgeMapGlyph />
             </div>
             <span className="on-space whitespace-nowrap text-[12px] font-medium text-[var(--ws-ink)]">Your knowledge map</span>
           </div>
+          <span className="h-4 w-px bg-[var(--ws-accent)]/70 @min-[600px]:hidden" aria-hidden />
         </div>
 
         {/* The cited answer as the copilot shows it: your question, then the answer and its sources */}
         <div className="relative flex items-center">
-          <div className="ui-reveal-card flex w-full flex-col gap-3 rounded-4xl border border-[var(--ws-line)] glass p-3 @min-[720px]:p-4" style={delay(820)}>
+          <div className="ui-reveal-card flex w-full flex-col gap-3 rounded-3xl border border-[var(--ws-line)] glass p-3 @min-[600px]:rounded-4xl @min-[720px]:p-4" style={delay(820)}>
             <p
-              className="ui-reveal-up max-w-[88%] self-end rounded-4xl bg-[var(--ws-accent-wash)] px-4 py-2.5 text-[14px] leading-relaxed ring-1 ring-[var(--ws-accent)]/25"
+              className="ui-reveal-up max-w-[92%] self-end rounded-3xl bg-[var(--ws-accent-wash)] px-3.5 py-2 text-[13.5px] leading-relaxed ring-1 ring-[var(--ws-accent)]/25 @min-[600px]:max-w-[88%] @min-[600px]:rounded-4xl @min-[600px]:px-4 @min-[600px]:py-2.5 @min-[600px]:text-[14px]"
               style={delay(970)}
             >
               {QUESTION}
             </p>
-            <div className="rounded-4xl border border-[var(--ws-line)] bg-[var(--ws-card)] px-4 py-3">
-              <p className="font-reading text-[15px] leading-relaxed @min-[720px]:text-[16px]">
+            <div className="rounded-3xl border border-[var(--ws-line)] bg-[var(--ws-card)] px-3.5 py-3 @min-[600px]:rounded-4xl @min-[600px]:px-4">
+              <p className="font-reading text-[14.5px] leading-relaxed @min-[600px]:text-[15px] @min-[720px]:text-[16px]">
                 {ANSWER.map((sentence, s) => (
                   <span key={sentence.text} className="ui-reveal-fade" style={delay(1060 + s * 80)}>
                     {sentence.text}

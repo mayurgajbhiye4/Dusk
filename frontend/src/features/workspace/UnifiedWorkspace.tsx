@@ -38,7 +38,7 @@ import PipelineStrip from './PipelineStrip';
 import WorkspaceBackdrop from './WorkspaceBackdrop';
 import { useSceneRotation, useSceneTransition, useSessionsBrowserScene } from './workspaceScenes';
 import { CONTENT_TOP, EDGE, SOURCES_WIDTH } from './workspaceLayout';
-import SessionFlow, { type StudioMode } from './flow/SessionFlow';
+import SessionFlow, { type MobileWorkspaceTab, type StudioMode } from './flow/SessionFlow';
 import UniversalSearch from './search/UniversalSearch';
 import { pickScopeSource, type SearchRow } from './search/searchRows';
 import type { FlowRow } from './flow/FlowSources';
@@ -759,6 +759,7 @@ export default function UnifiedWorkspace({
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [inspectorSlot, setInspectorSlot] = useState<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState<ComposerDraft | null>(null);
+  const [mobileTab, setMobileTab] = useState<MobileWorkspaceTab>('chat');
   // Landing on `/` opens the full-canvas Sessions Browser; navigating to `/sessions/:id` opens the 3-panel workspace
   const [browserOpen, setBrowserOpen] = useState<boolean>(() => sessionId === null);
   const prevSessionIdRef = useRef<string | null>(sessionId);
@@ -802,6 +803,7 @@ export default function UnifiedWorkspace({
   const askCopilot = useCallback(
     (text: string) => {
       setDraft({ text, nonce: Date.now() });
+      setMobileTab('chat');
       windows.focusCopilot();
     },
     [windows]
@@ -815,6 +817,7 @@ export default function UnifiedWorkspace({
       } else {
         setDraft({ text: prompt, nonce: Date.now() });
       }
+      setMobileTab('chat');
       windows.focusCopilot();
     },
     [chat, windows]
@@ -824,6 +827,7 @@ export default function UnifiedWorkspace({
   const draftAboutConcept = useCallback(
     (name: string) => {
       setDraft({ text: `Explain "${name}" using my sources`, nonce: Date.now(), keepTyped: true });
+      setMobileTab('chat');
       windows.focusCopilot();
     },
     [windows]
@@ -1085,6 +1089,8 @@ export default function UnifiedWorkspace({
             onDismissPending={ingest.dismiss}
             sessionId={sessionId}
             onSourceRemoved={selection.onSourceRemoved}
+            mobileTab={mobileTab}
+            onMobileTabChange={setMobileTab}
           />
         )}
       </main>
@@ -1250,7 +1256,7 @@ function WorkspaceHeader({
           title={isAuthenticated ? 'Sessions browser' : 'New research (Ctrl/⌘ N)'}
           className="flex h-9 shrink-0 items-center gap-2 rounded-full px-1 cursor-pointer sm:px-2"
         >
-          <Wordmark />
+          <Wordmark hideLabelOnMobile={isAuthenticated} />
         </button>
         {isAuthenticated && (
           <>

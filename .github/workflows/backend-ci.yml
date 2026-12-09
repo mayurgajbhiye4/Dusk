@@ -2,10 +2,10 @@ name: Backend CI
 
 on:
   push:
-    branches: [main, develop, sandbox]
+    branches: [develop, sandbox]
     paths: ['backend/**', 'pyproject.toml']
   pull_request:
-    branches: [main, develop, sandbox]
+    branches: [develop, sandbox]
     paths: ['backend/**', 'pyproject.toml']
 
 jobs:

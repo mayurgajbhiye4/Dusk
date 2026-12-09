@@ -169,12 +169,12 @@ interface FigureCardProps {
 
 function FigureCard({ title, caption, className, children }: Readonly<FigureCardProps>) {
   return (
-    <Reveal stagger className={cn('flex flex-col px-2 py-8 md:px-8 md:py-2', className)}>
+    <Reveal stagger className={cn('flex flex-col px-2 py-6 md:px-8 md:py-2', className)}>
       <figure className="flex flex-1 flex-col">
-        <svg viewBox="-160 -150 320 300" className="mx-auto aspect-[16/15] w-full max-w-[320px]" role="img" aria-label={title}>
+        <svg viewBox="-160 -150 320 300" className="mx-auto aspect-[16/15] w-full max-w-[240px] sm:max-w-[300px] md:max-w-[320px]" role="img" aria-label={title}>
           {children}
         </svg>
-        <figcaption className="ui-reveal-up mt-6" style={introDelay(500)}>
+        <figcaption className="ui-reveal-up mt-4 sm:mt-6" style={introDelay(500)}>
           <span className="block text-[15px] font-semibold text-[var(--ws-ink)]">{title}</span>
           <span className="mt-1 block text-[14px] leading-relaxed text-[var(--ws-ink-soft)]">{caption}</span>
         </figcaption>
@@ -186,9 +186,9 @@ function FigureCard({ title, caption, className, children }: Readonly<FigureCard
 /** The opening statement after the hero, with three outlined figures of how Dusk turns sources into answers. */
 export default function ArchitectureFigures() {
   return (
-    <div className="flex flex-col gap-16 sm:gap-20">
+    <div className="flex flex-col gap-10 sm:gap-20">
       <Reveal>
-        <h2 className="max-w-[860px] text-balance font-reading text-[28px] font-semibold leading-[1.15] tracking-[-0.015em] text-[var(--ws-ink)] sm:text-[40px]">
+        <h2 className="max-w-[860px] text-balance font-reading text-[24px] font-semibold leading-[1.18] tracking-[-0.015em] text-[var(--ws-ink)] xs:text-[28px] sm:text-[40px] sm:leading-[1.15]">
           A research workspace that reads with you.{' '}
           <span className="text-[var(--ws-ink-soft)]">
             Drop in papers, talks, repos and pages. Dusk maps how their ideas connect and answers your questions with
