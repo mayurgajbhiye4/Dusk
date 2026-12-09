@@ -1,5 +1,6 @@
 """Session service."""
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Literal
@@ -15,13 +16,18 @@ SessionSortKey = Literal["last_activity", "newest", "most_sources", "title"]
 
 
 def _source_count():
-    """How many sources a session holds, counted in SQL so no source rows are loaded."""
+    """How many usable (non-failed) sources a session holds, counted in SQL so no source rows are loaded."""
     from app.db.models.session_source import SessionSource
+    from app.db.models.source import Source, SourceStatus
 
     return (
         select(func.count())
         .select_from(SessionSource)
-        .where(SessionSource.session_id == ResearchSession.id)
+        .join(Source, Source.id == SessionSource.source_id)
+        .where(
+            SessionSource.session_id == ResearchSession.id,
+            Source.status != SourceStatus.failed,
+        )
         .correlate(ResearchSession)
         .scalar_subquery()
         .label("source_count")
@@ -109,9 +115,21 @@ async def create_session(
         if owned != len(source_ids):
             return None
 
+    title = session_in.title or "New Session"
+    if source_ids and is_default_session_title(title):
+        first_source = (
+            await db.execute(
+                select(Source).where(Source.id == source_ids[0], Source.user_id == user_id)
+            )
+        ).scalar_one_or_none()
+        if isinstance(first_source, Source):
+            derived = derive_session_title_from_source(first_source)
+            if derived:
+                title = derived
+
     session = ResearchSession(
         user_id=user_id,
-        title=session_in.title or "New Session",
+        title=title,
         mode=SessionMode.research,
         source_policy=session_in.source_policy,
         last_activity_at=datetime.now(UTC),
@@ -175,16 +193,19 @@ async def touch_session(db: AsyncSession, session_id: uuid.UUID) -> None:
 async def get_session_sources(
     db: AsyncSession, session_id: uuid.UUID, user_id: uuid.UUID, skip: int = 0, limit: int = 20
 ) -> list | None:
-    """One page of the sources attached to a session, most recently added first. None if the session isn't the user's."""
+    """One page of the usable (non-failed) sources attached to a session, most recently added first. None if the session isn't the user's."""
     from app.db.models.session_source import SessionSource
-    from app.db.models.source import Source
+    from app.db.models.source import Source, SourceStatus
 
     if not await _owns_session(db, session_id, user_id):
         return None
     stmt = (
         select(Source)
         .join(SessionSource, SessionSource.source_id == Source.id)
-        .where(SessionSource.session_id == session_id)
+        .where(
+            SessionSource.session_id == session_id,
+            Source.status != SourceStatus.failed,
+        )
         .order_by(SessionSource.added_at.desc(), Source.id.desc())
         .offset(skip)
         .limit(limit)
@@ -195,14 +216,19 @@ async def get_session_sources(
 async def get_session_source_ids(
     db: AsyncSession, session_id: uuid.UUID, user_id: uuid.UUID
 ) -> list[uuid.UUID] | None:
-    """Every source id in a session: small, so the whole set comes in one go. None if the session isn't the user's."""
+    """Every usable (non-failed) source id in a session: small, so the whole set comes in one go. None if the session isn't the user's."""
     from app.db.models.session_source import SessionSource
+    from app.db.models.source import Source, SourceStatus
 
     if not await _owns_session(db, session_id, user_id):
         return None
     stmt = (
         select(SessionSource.source_id)
-        .where(SessionSource.session_id == session_id)
+        .join(Source, Source.id == SessionSource.source_id)
+        .where(
+            SessionSource.session_id == session_id,
+            Source.status != SourceStatus.failed,
+        )
         .order_by(SessionSource.added_at.desc(), SessionSource.source_id.desc())
     )
     return list((await db.execute(stmt)).scalars().all())
@@ -218,20 +244,23 @@ async def _owns_session(db: AsyncSession, session_id: uuid.UUID, user_id: uuid.U
 async def add_source_to_session(
     db: AsyncSession, session_id: uuid.UUID, source_id: uuid.UUID, user_id: uuid.UUID
 ) -> bool:
-    """Link one of the user's sources to one of their sessions; adding it twice is a no-op.
+    """Link one of the user's usable sources to one of their sessions; adding it twice is a no-op.
 
-    False if either isn't the user's: a session may only read sources its owner owns.
+    False if either isn't the user's, or if the source failed extraction: a session may only hold usable sources its owner owns.
+    Also sets the session title from the first ingested source when the session still has a default/placeholder title.
     """
     session = await get_session(db, session_id=session_id, user_id=user_id)
     if not session:
         return False
     from app.db.models.session_source import SessionSource
-    from app.db.models.source import Source
+    from app.db.models.source import Source, SourceStatus
 
-    owns_source = (
-        await db.execute(select(Source.id).where(Source.id == source_id, Source.user_id == user_id))
+    source = (
+        await db.execute(select(Source).where(Source.id == source_id, Source.user_id == user_id))
     ).scalar_one_or_none()
-    if owns_source is None:
+    if source is None:
+        return False
+    if getattr(source, "status", None) == SourceStatus.failed:
         return False
 
     stmt = select(SessionSource).where(
@@ -240,6 +269,14 @@ async def add_source_to_session(
     res = await db.execute(stmt)
     if not res.scalars().first():
         db.add(SessionSource(session_id=session_id, source_id=source_id))
+        if (
+            getattr(session, "source_count", 0) == 0
+            and is_default_session_title(getattr(session, "title", None))
+            and isinstance(source, Source)
+        ):
+            derived = derive_session_title_from_source(source)
+            if derived:
+                session.title = derived
         await touch_session(db, session_id)
         await db.commit()
     return True
@@ -333,9 +370,136 @@ def clean_fallback_title(prompt: str, source_titles: list[str] | None = None) ->
     return capitalized or "Research Session"
 
 
+_MAX_SESSION_TITLE_LEN = 48
+_PLACEHOLDER_TITLES = frozenset(
+    {
+        "new session",
+        "research session",
+        "untitled session",
+        "untitled source",
+        "untitled",
+        "youtube video",
+        "document",
+        "index",
+        "home",
+    }
+)
+_URL_RE = re.compile(r"^(?:https?://|www\.)", re.IGNORECASE)
+_PLACEHOLDER_SOURCE_TITLE_RE = re.compile(
+    r"^(?:youtube(?::\s*video|\s+video)?\s*\([^)]+\)|youtube:\s*[0-9A-Za-z_-]{11}|arxiv:\s*\S+|\d{4}\.\d{4,5}(?:v\d+)?)$",
+    re.IGNORECASE,
+)
+_FILE_EXT_RE = re.compile(r"\.(?:pdf|docx?|txt|md|markdown|html?)$", re.IGNORECASE)
+_WORD_PREFIX_RE = re.compile(r"^microsoft\s+word\s*[-–—:]\s*", re.IGNORECASE)
+_ARXIV_BRACKET_PREFIX_RE = re.compile(r"^\[\d{4}\.\d{4,5}(?:v\d+)?\]\s*", re.IGNORECASE)
+_GENERIC_FILENAME_RE = re.compile(
+    r"^(?:doc(?:ument)?|file|download|upload|paper|report|scan|img|screenshot|untitled)[\s_-]*\d*$",
+    re.IGNORECASE,
+)
+_SITE_SUFFIX_SEPS = (" | ", " — ", " – ", " · ", " - YouTube")
+_CONTENT_NOISE_RE = re.compile(
+    r"^(?:https?://|www\.|arxiv:|doi:|issn:|isbn:|page\s+\d+|\d+[\d\s./-]*$|[\w.+-]+@[\w.-]+)",
+    re.IGNORECASE,
+)
+
+
+def _truncate_session_title(text: str, max_len: int = _MAX_SESSION_TITLE_LEN) -> str:
+    cleaned = " ".join(text.split()).strip(" :,-|.;/")
+    if len(cleaned) > max_len:
+        cut = cleaned[:max_len]
+        last_space = cut.rfind(" ")
+        cleaned = cut[:last_space] if last_space >= 16 else cut
+        cleaned = cleaned.strip(" :,-|.;/")
+    return cleaned
+
+
+def _clean_source_title_candidate(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    text = " ".join(raw.replace("\x00", " ").split()).strip()
+    if not text:
+        return None
+
+    text = _WORD_PREFIX_RE.sub("", text).strip()
+    text = _ARXIV_BRACKET_PREFIX_RE.sub("", text).strip()
+    if _URL_RE.match(text):
+        return None
+
+    # Strip trailing file extension if present (e.g. "attention_paper.pdf" -> "attention_paper")
+    had_ext = bool(_FILE_EXT_RE.search(text))
+    if had_ext:
+        text = _FILE_EXT_RE.sub("", text).strip()
+
+    if (
+        not text
+        or text.lower() in _PLACEHOLDER_TITLES
+        or _PLACEHOLDER_SOURCE_TITLE_RE.match(text)
+        or _GENERIC_FILENAME_RE.match(text)
+    ):
+        return None
+
+    # Strip common web page site suffixes (e.g. "Article Title | Blog Name") when left side is substantial
+    for sep in _SITE_SUFFIX_SEPS:
+        if sep in text:
+            left = text.split(sep, 1)[0].strip()
+            if len(left) >= 10:
+                text = left
+                break
+
+    # Turn raw filename slugs ("quarterly_research-notes") into readable words
+    if had_ext and " " not in text and ("_" in text or "-" in text):
+        words = [w for w in re.split(r"[_-]+", text) if w]
+        text = " ".join(w if (w.isupper() and len(w) > 1) else w.capitalize() for w in words)
+
+    result = _truncate_session_title(text)
+    if not result or len(result) < 3 or result.lower() in _PLACEHOLDER_TITLES:
+        return None
+    return result
+
+
+def _extract_title_from_content(content_text: str | None) -> str | None:
+    if not content_text:
+        return None
+    lines = [ln.strip() for ln in content_text.splitlines() if ln.strip()]
+    fallback_long: str | None = None
+    for raw_line in lines[:15]:
+        # Strip leading markdown heading markers and bullets
+        line = re.sub(r"^(?:#+\s*|[-*•]\s*)", "", raw_line).strip()
+        line = " ".join(line.split())
+        if len(line) < 4 or _CONTENT_NOISE_RE.match(line):
+            continue
+        if len(line) <= 120:
+            candidate = _truncate_session_title(line)
+            if candidate and len(candidate) >= 4 and candidate.lower() not in _PLACEHOLDER_TITLES:
+                return candidate
+        elif fallback_long is None:
+            # First sentence/clause of an opening paragraph as last resort
+            first_clause = re.split(r"[.!?](?:\s|$)", line, maxsplit=1)[0].strip()
+            candidate = _truncate_session_title(first_clause or line)
+            if candidate and len(candidate) >= 4:
+                fallback_long = candidate
+    return fallback_long
+
+
+def derive_session_title_from_source(source) -> str | None:
+    """Extract a concise, valid session title from an ingested source's metadata title or opening text."""
+    from_title = _clean_source_title_candidate(getattr(source, "title", None))
+    if from_title:
+        return from_title
+    from_content = _extract_title_from_content(getattr(source, "content_text", None))
+    if from_content:
+        return from_content
+    return None
+
+
 def is_default_session_title(title: str | None, user_query: str = "") -> bool:
     """True when the session still has a placeholder or truncated title that should be replaced."""
-    if not title or title in ("New Session", "Research Session", "Untitled Session"):
+    if not title:
+        return True
+    stripped = title.strip()
+    if not stripped or stripped.lower() in _PLACEHOLDER_TITLES:
+        return True
+    if _URL_RE.match(stripped) or _PLACEHOLDER_SOURCE_TITLE_RE.match(stripped):
         return True
     if user_query and len(title) == min(len(user_query), 45) and user_query.startswith(title):
         return True

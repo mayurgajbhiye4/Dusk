@@ -96,7 +96,7 @@ def _library_filters(
     kind: str | None = None,
     ids: list[uuid.UUID] | None = None,
 ) -> list:
-    filters = [Source.user_id == user_id]
+    filters = [Source.user_id == user_id, Source.status != SourceStatus.failed]
     if query and query.strip():
         q = query.strip()
         filters.append(
@@ -143,7 +143,11 @@ async def get_user_sources(
 async def count_user_sources_by_kind(db: AsyncSession, user_id: uuid.UUID) -> dict:
     """How many sources the library holds, in all and per kind, without loading any of them."""
     kind = source_kind_expr().label("kind")
-    stmt = select(kind, func.count()).where(Source.user_id == user_id).group_by(kind)
+    stmt = (
+        select(kind, func.count())
+        .where(Source.user_id == user_id, Source.status != SourceStatus.failed)
+        .group_by(kind)
+    )
     rows = (await db.execute(stmt)).all()
     by_kind = dict.fromkeys(SOURCE_KINDS, 0)
     for k, n in rows:
@@ -151,15 +155,29 @@ async def count_user_sources_by_kind(db: AsyncSession, user_id: uuid.UUID) -> di
     return {"total": sum(by_kind.values()), "by_kind": by_kind}
 
 
-async def _try_extract_youtube(url: str, fallback_title: str | None) -> tuple[str, str | None]:
+YOUTUBE_EXTRACTION_ERROR = "Could not extract transcript from this YouTube video."
+
+
+async def _try_extract_youtube(
+    url: str, fallback_title: str | None
+) -> tuple[str, str | None, str | None]:
     try:
         from app.tools.youtube_transcript import YouTubeTranscriptTool
 
         yt_res = await YouTubeTranscriptTool().get_transcript(url)
-        return yt_res.get("text", ""), yt_res.get("title") or fallback_title
+        text = (yt_res.get("text") or "").strip()
+        title = yt_res.get("title") or fallback_title
+        status = yt_res.get("status", "")
+        if (
+            status in ("unavailable", "error")
+            or not text
+            or (text.startswith("YouTube video:") and "could not be extracted" in text)
+        ):
+            return "", title, yt_res.get("error") or YOUTUBE_EXTRACTION_ERROR
+        return text, title, None
     except Exception as yt_err:
-        logger.warning(f"YouTube transcript extraction failed, falling back to web: {yt_err}")
-        return "", fallback_title
+        logger.warning(f"YouTube transcript extraction failed: {yt_err}")
+        return "", fallback_title, YOUTUBE_EXTRACTION_ERROR
 
 
 async def _try_extract_github(url: str, fallback_title: str | None) -> tuple[str, str | None]:
@@ -181,11 +199,13 @@ async def _extract_from_url(source: Source) -> tuple[str, str | None, str | None
     Returns (text, title, error). Text is "" on failure; error is a user-facing reason when there is one.
     """
     url = source.canonical_uri.strip()
+    url_lower = url.lower()
     text, title = "", source.title
     try:
-        if _YOUTUBE_DOMAIN in url or _YOUTUBE_SHORT_DOMAIN in url:
-            text, title = await _try_extract_youtube(url, title)
-        elif _GITHUB_DOMAIN in url:
+        if _YOUTUBE_DOMAIN in url_lower or _YOUTUBE_SHORT_DOMAIN in url_lower:
+            # YouTube pages don't contain transcripts in raw HTML; don't fall back to scraping page chrome.
+            return await _try_extract_youtube(url, title)
+        if _GITHUB_DOMAIN in url_lower:
             text, title = await _try_extract_github(url, title)
 
         if not text:

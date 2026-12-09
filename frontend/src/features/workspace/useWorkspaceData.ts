@@ -472,7 +472,7 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
           item.targetSessionId !== undefined && item.targetSessionId !== null
             ? item.targetSessionId
             : ensureSession
-              ? await ensureSession(item.title)
+              ? await ensureSession('New Session')
               : null;
         if (targetId && item.targetSessionId !== targetId) {
           setPending((prev) =>

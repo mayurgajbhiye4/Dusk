@@ -16,6 +16,7 @@ from app.core.rate_limit import (
     rate_limit_sources_ingest,
     rate_limit_sources_read,
 )
+from app.db.models.source import SourceStatus
 from app.db.models.user import User
 from app.schemas.pagination import PageLimit, PageSkip
 from app.schemas.sessions import SessionCreate, SessionRead, SessionUpdate
@@ -215,9 +216,10 @@ async def attach_source_to_session_endpoint(
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
 
     src = await create_source(db=db, source_in=source_in, user_id=current_user.id)
-    await add_source_to_session(
-        db, session_id=session_id, source_id=src.id, user_id=current_user.id
-    )
+    if src.status != SourceStatus.failed:
+        await add_source_to_session(
+            db, session_id=session_id, source_id=src.id, user_id=current_user.id
+        )
     return src
 
 
@@ -249,9 +251,10 @@ async def upload_source_to_session_endpoint(
         title=title,
         user_id=current_user.id,
     )
-    await add_source_to_session(
-        db, session_id=session_id, source_id=src.id, user_id=current_user.id
-    )
+    if src.status != SourceStatus.failed:
+        await add_source_to_session(
+            db, session_id=session_id, source_id=src.id, user_id=current_user.id
+        )
     return src
 
 
