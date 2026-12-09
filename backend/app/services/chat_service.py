@@ -314,7 +314,9 @@ async def _attach_single_url(
     raw_url: str,
     source_ids: list[str],
 ) -> None:
+    from app.db.models.source import SourceStatus
     from app.schemas.sources import SourceCreate
+    from app.services.session_service import add_source_to_session
     from app.services.source_service import create_source
 
     clean_url = raw_url.rstrip(".,;!?)")
@@ -322,16 +324,12 @@ async def _attach_single_url(
         clean_url = f"https://{clean_url}"
     try:
         src = await create_source(db=db, source_in=SourceCreate(url=clean_url), user_id=user_id)
-        if not (src and src.id):
+        if not (src and src.id) or src.status == SourceStatus.failed:
             return
-        link_stmt = select(SessionSource).where(
-            SessionSource.session_id == session_id, SessionSource.source_id == src.id
+        added = await add_source_to_session(
+            db, session_id=session_id, source_id=src.id, user_id=user_id
         )
-        link_res = await db.execute(link_stmt)
-        if not link_res.scalars().first():
-            db.add(SessionSource(session_id=session_id, source_id=src.id))
-            await db.commit()
-        if str(src.id) not in source_ids:
+        if added and str(src.id) not in source_ids:
             source_ids.append(str(src.id))
     except Exception as e:
         logger.warning("Couldn't add URL from message as a source", url=clean_url, error=str(e))
@@ -340,7 +338,16 @@ async def _attach_single_url(
 async def _load_session_sources_with_urls(
     db: AsyncSession, session_id: uuid.UUID, user_id: uuid.UUID, content: str
 ) -> list[str]:
-    stmt = select(SessionSource.source_id).where(SessionSource.session_id == session_id)
+    from app.db.models.source import Source, SourceStatus
+
+    stmt = (
+        select(SessionSource.source_id)
+        .join(Source, Source.id == SessionSource.source_id)
+        .where(
+            SessionSource.session_id == session_id,
+            Source.status != SourceStatus.failed,
+        )
+    )
     result = await db.execute(stmt)
     source_ids = [str(row) for row in result.scalars().all()]
 

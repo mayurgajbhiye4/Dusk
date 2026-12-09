@@ -262,3 +262,100 @@ def test_reextract_drops_entities_no_document_mentions_any_longer(monkeypatch):
     assert "DETACH DELETE n" in queries[-1]
     assert "NOT (n)<-[:MENTIONS]-(:Document)" in queries[-1]
     assert calls[-1][1] == {"ids": ["old-typo", "old-1"]}
+
+
+# ---------------------------------------------------------------------------
+# Connection & Schema Initialization
+# ---------------------------------------------------------------------------
+def test_connect_disables_unrecognized_notifications_and_ensures_schema(monkeypatch):
+    from neo4j import NotificationDisabledClassification
+
+    import app.graph.engine as engine_module
+
+    captured: dict = {}
+    ran_queries: list[str] = []
+
+    class FakeResult:
+        def consume(self):
+            return None
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def run(self, query):
+            ran_queries.append(query)
+            return FakeResult()
+
+    class FakeDriver:
+        def verify_connectivity(self):
+            captured["verified"] = True
+
+        def session(self):
+            return FakeSession()
+
+        def close(self):
+            captured["closed"] = True
+
+    def fake_driver(uri, **kwargs):
+        captured["uri"] = uri
+        captured["kwargs"] = kwargs
+        return FakeDriver()
+
+    monkeypatch.setattr(engine_module.GraphDatabase, "driver", fake_driver)
+
+    engine = engine_module.Neo4jGraphEngine.__new__(engine_module.Neo4jGraphEngine)
+    engine.uri = "neo4j+s://example.databases.neo4j.io"
+    engine.user = "neo4j"
+    engine.password = "secret"
+    engine._driver = None
+    engine._last_attempt = 0.0
+
+    engine._connect()
+
+    assert captured["verified"] is True
+    assert captured["kwargs"]["notifications_disabled_classifications"] == [
+        NotificationDisabledClassification.UNRECOGNIZED
+    ]
+    assert engine._driver is not None
+    assert ran_queries == list(engine_module.NEO4J_SCHEMA_CONSTRAINTS)
+
+
+def test_connect_survives_schema_constraint_failure(monkeypatch):
+    import app.graph.engine as engine_module
+
+    class FailingSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def run(self, query):
+            raise RuntimeError("Insufficient privileges")
+
+    class FakeDriver:
+        def verify_connectivity(self):
+            return None
+
+        def session(self):
+            return FailingSession()
+
+        def close(self):
+            raise AssertionError("Driver should remain open when schema setup fails")
+
+    monkeypatch.setattr(engine_module.GraphDatabase, "driver", lambda uri, **kwargs: FakeDriver())
+
+    engine = engine_module.Neo4jGraphEngine.__new__(engine_module.Neo4jGraphEngine)
+    engine.uri = "neo4j+s://example.databases.neo4j.io"
+    engine.user = "neo4j"
+    engine.password = "secret"
+    engine._driver = None
+    engine._last_attempt = 0.0
+
+    engine._connect()
+
+    assert engine._driver is not None

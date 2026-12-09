@@ -348,6 +348,7 @@ describe('useSourceIngest', () => {
 
     await waitFor(() => expect(attachSource).toHaveBeenCalledWith('session-1', expect.objectContaining({ url: 'https://arxiv.org/abs/1706.03762' })));
     expect(ensureSession).toHaveBeenCalledTimes(1);
+    expect(ensureSession).toHaveBeenCalledWith('New Session');
     expect(createSource).not.toHaveBeenCalled();
   });
 
