@@ -8,49 +8,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { authApi } from '@/api/auth';
-
-const GIS_SRC = 'https://accounts.google.com/gsi/client';
-
-interface GoogleCredentialResponse {
-  credential: string;
-}
-
-interface GoogleAccountsId {
-  initialize: (config: {
-    client_id: string;
-    callback: (response: GoogleCredentialResponse) => void;
-    ux_mode?: 'popup' | 'redirect';
-    context?: 'signin' | 'signup' | 'use';
-  }) => void;
-  renderButton: (parent: HTMLElement, options: Record<string, unknown>) => void;
-}
-
-declare global {
-  interface Window {
-    google?: { accounts: { id: GoogleAccountsId } };
-  }
-}
-
-let gisScriptPromise: Promise<void> | null = null;
-
-function loadGisScript(): Promise<void> {
-  if (window.google?.accounts?.id) return Promise.resolve();
-  gisScriptPromise ??= new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = GIS_SRC;
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => {
-      script.remove();
-      gisScriptPromise = null; // allow a retry on next mount
-      reject(new Error('Failed to load Google Identity Services'));
-    };
-    document.head.appendChild(script);
-  });
-  return gisScriptPromise;
-}
+import { googleConfigQueryOptions, loadGisScript } from './googleAuth';
 
 interface GoogleSignInButtonProps {
   onCredential: (credential: string) => void;
@@ -80,12 +38,7 @@ export default function GoogleSignInButton({ onCredential, text = 'continue_with
     onCredentialRef.current = onCredential;
   }, [onCredential]);
 
-  const { data: config } = useQuery({
-    queryKey: ['auth', 'google-config'],
-    queryFn: authApi.googleConfig,
-    staleTime: Infinity,
-    retry: false,
-  });
+  const { data: config } = useQuery(googleConfigQueryOptions());
 
   const clientId = config?.enabled ? config.client_id : null;
 

@@ -8,6 +8,7 @@ import { getServerErrorMessage } from '@/lib/apiError';
 import { cn } from '@/lib/utils';
 import { introDelay } from '@/lib/motion';
 import GoogleSignInButton from './GoogleSignInButton';
+import { prefetchGoogleAuth } from './googleAuth';
 import { AUTH_DIALOG_EVENT, SESSION_EXPIRED_EVENT } from './authEvents';
 import { useAuth } from './useAuth';
 
@@ -368,6 +369,14 @@ export default function AuthDialog() {
   const step: Step = dialog.status === 'open' ? dialog.step : 'email';
   const fieldError = dialog.status === 'open' ? dialog.fieldError : null;
 
+  // AuthDialog is mounted once in RootLayout: prefetch Google config + GIS script
+  // while the user is signed out so the button renders immediately on modal open.
+  useEffect(() => {
+    if (!isAuthenticated) {
+      prefetchGoogleAuth(queryClient);
+    }
+  }, [isAuthenticated, queryClient]);
+
   useEffect(() => {
     const onOpen = () => {
       returnFocusRef.current = getActiveElement();
@@ -463,8 +472,8 @@ export default function AuthDialog() {
           // Only an expired session needs a line under the title, to say why the card opened
           {...(expired ? {} : { 'aria-describedby': undefined })}
           className={cn(
-            'font-ui fixed bottom-4 right-4 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-[360px] overflow-y-auto rounded-4xl border border-[var(--ws-line)] glass-strong px-7 pb-6 pt-9 text-[var(--ws-ink)] outline-none sm:bottom-6 sm:right-6',
-            'ui-rise origin-bottom-right'
+            'font-ui fixed inset-x-4 bottom-4 z-50 mx-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-[360px] overflow-y-auto rounded-3xl border border-[var(--ws-line)] glass-strong px-6 pb-6 pt-8 text-[var(--ws-ink)] outline-none sm:inset-x-auto sm:bottom-6 sm:right-6 sm:mx-0 sm:rounded-4xl sm:px-7 sm:pt-9',
+            'ui-rise origin-bottom sm:origin-bottom-right'
           )}
         >
           <DialogPrimitive.Close

@@ -24,6 +24,7 @@ vi.mock('@/features/auth/useAuth', () => ({
 
 // Google sign in needs the backend's config and Google's script; the dialog's own flow is what's under test
 vi.mock('../GoogleSignInButton', () => ({ default: () => null }));
+vi.mock('../googleAuth', () => ({ prefetchGoogleAuth: vi.fn() }));
 
 function renderDialog() {
   render(

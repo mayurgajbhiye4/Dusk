@@ -15,9 +15,9 @@ const DETAILS: Array<{ icon: LucideIcon; title: string; body: string }> = [
 export default function FeatureGrid() {
   return (
     <Reveal stagger>
-      <ul className="grid gap-px overflow-hidden rounded-4xl border border-[var(--ws-line)] bg-[var(--ws-line)] sm:grid-cols-2 lg:grid-cols-3">
+      <ul className="grid gap-px overflow-hidden rounded-3xl border border-[var(--ws-line)] bg-[var(--ws-line)] sm:grid-cols-2 sm:rounded-4xl lg:grid-cols-3">
         {DETAILS.map(({ icon: Icon, title, body }, i) => (
-          <li key={title} className="ui-reveal-up group bg-[var(--mk-face)] p-6 sm:p-7" style={staggerDelay(i, 80)}>
+          <li key={title} className="ui-reveal-up group bg-[var(--mk-face)] p-5 sm:p-7" style={staggerDelay(i, 80)}>
             <Icon size={18} className="text-[var(--ws-accent-ink)]" aria-hidden />
             <h3 className="mt-4 text-[15px] font-semibold text-[var(--ws-ink)]">{title}</h3>
             <p className="mt-1.5 text-[14px] leading-relaxed text-[var(--ws-ink-soft)]">{body}</p>

@@ -31,10 +31,10 @@ export default function FeatureBlock({ label, title, body, visualLabel, visual }
         </p>
       </Reveal>
 
-      <Reveal stagger storyDelay={900} className="mt-10 sm:mt-12">
+      <Reveal stagger storyDelay={900} className="mt-8 sm:mt-12">
         <figure
           aria-label={visualLabel}
-          className="ui-reveal-card mk-fade-bottom relative overflow-hidden rounded-4xl border border-[var(--ws-line)] glass p-4 sm:p-6"
+          className="ui-reveal-card mk-fade-bottom relative overflow-hidden rounded-3xl border border-[var(--ws-line)] glass p-3.5 sm:rounded-4xl sm:p-6"
           style={introDelay(120)}
         >
           <div aria-hidden>{visual}</div>
