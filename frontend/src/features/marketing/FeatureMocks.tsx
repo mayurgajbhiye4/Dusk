@@ -33,17 +33,17 @@ const LIBRARY: Array<{ kind: SourceKind; title: string; origin: string; status: 
 function StatusChip({ status, detail }: Readonly<{ status: Status; detail?: string }>) {
   if (status === 'processing') {
     return (
-      <span className="flex shrink-0 items-center gap-2 text-[12px] text-[var(--ws-accent-ink)]">
-        <span className="relative h-1 w-14 overflow-hidden rounded-full bg-[var(--ws-accent-wash)]">
+      <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--ws-accent-ink)] sm:gap-2 sm:text-[12px]">
+        <span className="relative h-1 w-8 overflow-hidden rounded-full bg-[var(--ws-accent-wash)] sm:w-14">
           <span className="mk-indeterminate absolute inset-y-0 left-0 w-1/2 rounded-full bg-[var(--ws-accent)]" />
         </span>
         <span>Reading</span>
       </span>
     );
   }
-  if (status === 'queued') return <span className="shrink-0 text-[12px] text-[var(--ws-ink-faint)]">Queued</span>;
+  if (status === 'queued') return <span className="shrink-0 text-[11.5px] text-[var(--ws-ink-faint)] sm:text-[12px]">Queued</span>;
   return (
-    <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--ws-ink-soft)]">
+    <span className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[var(--ws-ink-soft)] sm:text-[12px]">
       <CircleCheck size={13} className="text-[var(--ws-accent-ink)]" />
       <span className="hidden sm:inline">{detail}</span>
       <span className="sm:hidden">Indexed</span>
@@ -54,9 +54,9 @@ function StatusChip({ status, detail }: Readonly<{ status: Status; detail?: stri
 /** Adding sources: the drop target, and the library filling up with each source's ingest status. */
 export function SourcesMock() {
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3 sm:gap-4 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
       <div
-        className="ui-reveal-fade flex min-h-[180px] flex-col items-center justify-center gap-3 rounded-4xl border border-dashed border-[var(--ws-line-strong)] bg-[var(--ws-card)] p-6 text-center"
+        className="ui-reveal-fade flex min-h-[140px] flex-col items-center justify-center gap-2.5 rounded-3xl border border-dashed border-[var(--ws-line-strong)] bg-[var(--ws-card)] p-5 text-center sm:min-h-[180px] sm:gap-3 sm:rounded-4xl sm:p-6"
         style={introDelay(260)}
       >
         <span className="grid h-10 w-10 place-items-center rounded-full border border-[var(--ws-line-strong)] text-[var(--ws-ink-soft)]">
@@ -106,63 +106,98 @@ const EDGES: Array<[string, string, string?]> = [
   ['Transformer', 'FlashAttention'],
 ];
 
-const pillWidth = (label: string) => label.length * 7.6 + 44;
+// Compact vertical coordinates for narrow mobile screens so no nodes are clipped
+const MOBILE_NODES: Record<string, { x: number; y: number; hub?: boolean }> = {
+  Transformer: { x: 170, y: 155, hub: true },
+  'Self-attention': { x: 96, y: 72 },
+  Softmax: { x: 74, y: 22 },
+  'T × T scores': { x: 248, y: 72 },
+  nanoGPT: { x: 88, y: 244 },
+  FlashAttention: { x: 242, y: 244 },
+  'KV cache': { x: 170, y: 296 },
+};
+
+const pillWidth = (label: string, compact = false) =>
+  compact ? label.length * 6.5 + 34 : label.length * 7.6 + 44;
+
+function MapSvg({
+  nodes,
+  viewBox,
+  compact = false,
+  className,
+}: Readonly<{
+  nodes: Record<string, { x: number; y: number; hub?: boolean }>;
+  viewBox: string;
+  compact?: boolean;
+  className: string;
+}>) {
+  const pillH = compact ? 28 : 34;
+  const pillR = pillH / 2;
+  const dotOffset = compact ? 12 : 15;
+  const textOffset = compact ? 22 : 27;
+  const fontSize = compact ? 11.5 : 13;
+
+  return (
+    <svg viewBox={viewBox} className={className} aria-hidden="true">
+      {EDGES.map(([a, b], i) => {
+        const from = nodes[a];
+        const to = nodes[b];
+        if (!from || !to) return null;
+        return (
+          <line
+            key={`${a}-${b}`}
+            x1={from.x} y1={from.y} x2={to.x} y2={to.y}
+            stroke="var(--ws-line-strong)"
+            strokeWidth={1.25}
+            pathLength={1}
+            className="ui-reveal-draw"
+            style={introDelay(200 + i * 70)}
+          />
+        );
+      })}
+      {!compact && EDGES.map(([a, b, label], i) => {
+        const from = nodes[a];
+        const to = nodes[b];
+        if (!from || !to || !label) return null;
+        const w = label.length * 6.2 + 16;
+        const x = (from.x + to.x) / 2;
+        const y = (from.y + to.y) / 2;
+        return (
+          <g key={label} className="ui-reveal-fade" style={introDelay(800 + i * 60)}>
+            <rect x={x - w / 2} y={y - 10} width={w} height={20} rx={10} fill="var(--mk-face)" stroke="var(--ws-line)" />
+            <text x={x} y={y + 4} textAnchor="middle" fontSize={11} fill="var(--ws-ink-faint)">
+              {label}
+            </text>
+          </g>
+        );
+      })}
+      {Object.entries(nodes).map(([label, node], i) => {
+        const w = pillWidth(label, compact);
+        return (
+          <g key={label} className="ui-reveal-pop" style={introDelay(120 + i * 60)}>
+            <rect
+              x={node.x - w / 2} y={node.y - pillR} width={w} height={pillH} rx={pillR}
+              fill={node.hub ? 'var(--ws-accent-wash)' : 'var(--mk-face)'}
+              stroke={node.hub ? 'var(--ws-accent)' : 'var(--ws-line-strong)'}
+              strokeWidth={node.hub ? 1.5 : 1.1}
+            />
+            <circle cx={node.x - w / 2 + dotOffset} cy={node.y} r={compact ? 3 : 3.5} fill={node.hub ? 'var(--ws-accent)' : 'var(--ws-ink-faint)'} />
+            <text x={node.x - w / 2 + textOffset} y={node.y + (compact ? 4 : 4.5)} fontSize={fontSize} fontWeight={600} fill="var(--ws-ink)">
+              {label}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
 
 /** The knowledge map, drawn like the workspace's canvas: outlined concepts, the question's concept in orange. */
 export function MapMock() {
   return (
     <div className="flex justify-center overflow-hidden">
-      <svg viewBox="0 0 780 300" className="w-full min-w-[620px] max-w-[900px] font-ui" aria-hidden="true">
-        {EDGES.map(([a, b], i) => {
-          const from = NODES[a];
-          const to = NODES[b];
-          if (!from || !to) return null;
-          return (
-            <line
-              key={`${a}-${b}`}
-              x1={from.x} y1={from.y} x2={to.x} y2={to.y}
-              stroke="var(--ws-line-strong)"
-              strokeWidth={1.25}
-              pathLength={1}
-              className="ui-reveal-draw"
-              style={introDelay(200 + i * 70)}
-            />
-          );
-        })}
-        {EDGES.map(([a, b, label], i) => {
-          const from = NODES[a];
-          const to = NODES[b];
-          if (!from || !to || !label) return null;
-          const w = label.length * 6.2 + 16;
-          const x = (from.x + to.x) / 2;
-          const y = (from.y + to.y) / 2;
-          return (
-            <g key={label} className="ui-reveal-fade" style={introDelay(800 + i * 60)}>
-              <rect x={x - w / 2} y={y - 10} width={w} height={20} rx={10} fill="var(--mk-face)" stroke="var(--ws-line)" />
-              <text x={x} y={y + 4} textAnchor="middle" fontSize={11} fill="var(--ws-ink-faint)">
-                {label}
-              </text>
-            </g>
-          );
-        })}
-        {Object.entries(NODES).map(([label, node], i) => {
-          const w = pillWidth(label);
-          return (
-            <g key={label} className="ui-reveal-pop" style={introDelay(120 + i * 60)}>
-              <rect
-                x={node.x - w / 2} y={node.y - 17} width={w} height={34} rx={17}
-                fill={node.hub ? 'var(--ws-accent-wash)' : 'var(--mk-face)'}
-                stroke={node.hub ? 'var(--ws-accent)' : 'var(--ws-line-strong)'}
-                strokeWidth={node.hub ? 1.5 : 1.1}
-              />
-              <circle cx={node.x - w / 2 + 15} cy={node.y} r={3.5} fill={node.hub ? 'var(--ws-accent)' : 'var(--ws-ink-faint)'} />
-              <text x={node.x - w / 2 + 27} y={node.y + 4.5} fontSize={13} fontWeight={600} fill="var(--ws-ink)">
-                {label}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+      <MapSvg nodes={MOBILE_NODES} viewBox="0 0 340 320" compact className="w-full max-w-[360px] font-ui sm:hidden" />
+      <MapSvg nodes={NODES} viewBox="0 0 780 300" className="hidden w-full max-w-[900px] font-ui sm:block" />
     </div>
   );
 }
@@ -172,24 +207,24 @@ export function AnswerMock() {
   return (
     <div className="mx-auto flex max-w-[760px] flex-col gap-3">
       <p
-        className="ui-reveal-up max-w-[88%] self-end rounded-4xl bg-[var(--ws-accent-wash)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--ws-ink)] ring-1 ring-[var(--ws-accent)]/25"
+        className="ui-reveal-up max-w-[92%] self-end rounded-3xl bg-[var(--ws-accent-wash)] px-3.5 py-2 text-[13.5px] leading-relaxed text-[var(--ws-ink)] ring-1 ring-[var(--ws-accent)]/25 sm:max-w-[88%] sm:rounded-4xl sm:px-4 sm:py-2.5 sm:text-[14px]"
         style={introDelay(200)}
       >
         How does nanoGPT compute attention scores?
       </p>
-      <div className="ui-reveal-fade flex items-center gap-2 px-1 text-[12.5px] text-[var(--ws-ink-faint)]" style={introDelay(320)}>
-        <Network size={13} />
-        Research path: searched your library, 4 passages kept
+      <div className="ui-reveal-fade flex items-center gap-2 px-1 text-[12px] text-[var(--ws-ink-faint)] sm:text-[12.5px]" style={introDelay(320)}>
+        <Network size={13} className="shrink-0" />
+        <span className="truncate">Research path: searched your library, 4 passages kept</span>
       </div>
-      <div className="relative rounded-4xl border border-[var(--ws-line)] bg-[var(--ws-card)] px-4 py-3 sm:px-5 sm:py-4">
-        <p className="ui-reveal-fade font-reading text-[15.5px] leading-relaxed text-[var(--ws-ink)] sm:text-[17px]" style={introDelay(420)}>
+      <div className="relative rounded-3xl border border-[var(--ws-line)] bg-[var(--ws-card)] px-3.5 py-3 sm:rounded-4xl sm:px-5 sm:py-4">
+        <p className="ui-reveal-fade font-reading text-[15px] leading-relaxed text-[var(--ws-ink)] sm:text-[17px]" style={introDelay(420)}>
           Each head projects the input into queries, keys and values, then scores every query against every key.
           <Cite n={1} /> nanoGPT does this as one matrix product of queries and transposed keys, scaled by the square
           root of the key size.<Cite n={3} active /> The scores are then masked, so each token only sees the tokens
           before it.<Cite n={3} />
         </p>
         <div
-          className="ui-reveal-card mt-4 rounded-4xl border border-[var(--ws-accent)]/40 bg-[var(--mk-face)] p-4 shadow-[var(--ws-shadow-sm)] sm:ml-auto sm:w-[78%]"
+          className="ui-reveal-card mt-4 rounded-3xl border border-[var(--ws-accent)]/40 bg-[var(--mk-face)] p-3.5 shadow-[var(--ws-shadow-sm)] sm:ml-auto sm:w-[78%] sm:rounded-4xl sm:p-4"
           style={introDelay(700)}
         >
           <div className="flex min-w-0 items-center gap-2.5">
@@ -197,7 +232,7 @@ export function AnswerMock() {
             <span className="min-w-0 truncate text-[13px] font-semibold text-[var(--ws-ink)]">karpathy/nanoGPT · model.py</span>
             <span className="ml-auto shrink-0 font-mono text-[11px] text-[var(--ws-ink-faint)]">Source 3</span>
           </div>
-          <pre className="mt-3 overflow-hidden whitespace-pre-wrap break-words rounded-4xl bg-[var(--ws-card)] px-4 py-2.5 font-mono text-[12px] leading-relaxed text-[var(--ws-ink-soft)]">
+          <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-words rounded-2xl bg-[var(--ws-card)] px-3.5 py-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--ws-ink-soft)] sm:px-4 sm:text-[12px]">
             {'att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(k.size(-1)))\natt = att.masked_fill(self.bias[:,:,:T,:T] == 0, float(\'-inf\'))'}
           </pre>
         </div>

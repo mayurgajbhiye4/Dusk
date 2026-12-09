@@ -51,7 +51,6 @@ import { cn } from '@/lib/utils';
 import { KIND_ICON, type AddSourceApi } from './canvas/addSourceOptions';
 import type { SessionTab } from './openTabs';
 import { useSessionsList, type SessionsList } from './useSessionsList';
-import { CONTENT_TOP, EDGE } from './workspaceLayout';
 import { SCENES } from './workspaceScenes';
 
 const VIEW_MODE_KEY = 'scout_ws_sessions_view';
@@ -329,19 +328,13 @@ export default function SessionsBrowser({
     >
       <div
         ref={scrollRef}
-        className="sidebar-scroll h-full w-full overflow-y-auto"
-        style={{
-          paddingTop: CONTENT_TOP + 6,
-          paddingBottom: EDGE + 32,
-          paddingLeft: EDGE,
-          paddingRight: EDGE,
-        }}
+        className="sidebar-scroll h-full w-full overflow-y-auto px-3 pb-10 pt-[70px] sm:px-4 sm:pb-12 sm:pt-[82px]"
       >
-        <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-8">
+        <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-6 sm:gap-8">
           {/* ── Centered Pill Quick-Start Composer ── */}
           <form
             onSubmit={handleQuickStartSubmit}
-            className="ui-in-up mx-auto flex w-full max-w-[740px] items-center gap-1.5 rounded-full border border-[var(--ws-line)] glass p-1.5 pl-2.5 shadow-[var(--ws-shadow-sm)] transition-[border-color,box-shadow] duration-200 focus-within:border-[var(--ws-accent)]/70 focus-within:shadow-[0_0_0_3px_var(--ws-accent-wash),var(--ws-shadow-sm)]"
+            className="ui-in-up mx-auto flex w-full max-w-[740px] items-center gap-1 rounded-full border border-[var(--ws-line)] glass p-1 pl-2 shadow-[var(--ws-shadow-sm)] transition-[border-color,box-shadow] duration-200 focus-within:border-[var(--ws-accent)]/70 focus-within:shadow-[0_0_0_3px_var(--ws-accent-wash),var(--ws-shadow-sm)] sm:gap-1.5 sm:p-1.5 sm:pl-2.5"
           >
             {addSource && (
               <div className="flex shrink-0 items-center gap-0.5">
@@ -383,7 +376,7 @@ export default function SessionsBrowser({
               onChange={(e) => setQuickPrompt(e.target.value)}
               placeholder="Ask a question, paste a URL, or drop a PDF to start a new session…"
               aria-label="Start a new research session"
-              className="min-w-0 flex-1 bg-transparent px-2 text-[14px] text-[var(--ws-ink)] outline-none placeholder:text-[var(--ws-ink-faint)]"
+              className="min-w-0 flex-1 bg-transparent px-1.5 text-base text-[var(--ws-ink)] outline-none placeholder:text-[var(--ws-ink-faint)] sm:px-2 sm:text-[14px]"
             />
             <button
               type="submit"
@@ -439,8 +432,8 @@ export default function SessionsBrowser({
 
           {/* ── Main Section: Recent Sessions ── */}
           <section aria-label="Recent sessions" className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-col gap-3 px-1 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 sm:justify-start sm:gap-3">
                 <div className="flex items-center gap-2">
                   <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--ws-ink)]">
                     Recent sessions
@@ -468,7 +461,7 @@ export default function SessionsBrowser({
                         onClick={() => setStatusFilter(opt.id)}
                         aria-pressed={active}
                         className={cn(
-                          'ui-press rounded-full px-3 py-1 text-[12px] font-medium transition-colors cursor-pointer',
+                          'ui-press rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer sm:px-3',
                           active
                             ? 'bg-[var(--ws-card-hover)] text-[var(--ws-ink)] ring-1 ring-inset ring-[var(--ws-line-strong)]'
                             : 'text-[var(--ws-ink-soft)] hover:text-[var(--ws-ink)]'
@@ -481,7 +474,7 @@ export default function SessionsBrowser({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
                 {/* Sort Pill Dropdown */}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
@@ -801,7 +794,7 @@ function PinnedSessionCard({
         if (!renaming) onOpen();
       }}
       className={cn(
-        'ui-in-up session-pinned-card group relative flex h-[176px] flex-col justify-between overflow-hidden rounded-[28px] bg-[var(--ws-solid)] p-4 text-left transition-[transform,border-color,box-shadow] duration-200 hover:-translate-y-0.5',
+        'ui-in-up session-pinned-card group relative flex h-[156px] flex-col justify-between overflow-hidden rounded-[24px] bg-[var(--ws-solid)] p-4 text-left transition-[transform,border-color,box-shadow] duration-200 hover:-translate-y-0.5 sm:h-[176px] sm:rounded-[28px]',
         !renaming && 'cursor-pointer'
       )}
     >
@@ -1012,7 +1005,7 @@ function SessionListRow({
     <li
       style={staggerDelay(index % PAGE_SIZE, 35)}
       className={cn(
-        'ui-in-up session-card group relative flex items-center gap-3 rounded-full px-3.5 py-2.5 transition-[border-color,background,box-shadow] duration-150',
+        'ui-in-up session-card group relative flex items-center gap-3 rounded-2xl px-3.5 py-2.5 transition-[border-color,background,box-shadow] duration-150 sm:rounded-full',
         (isOpen || isAnswering) && 'session-card-active'
       )}
     >

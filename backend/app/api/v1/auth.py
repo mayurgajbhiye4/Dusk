@@ -1,6 +1,6 @@
 """Authentication API endpoints."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -48,10 +48,14 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/google/config", response_model=dict)
-async def google_config():
+async def google_config(response: Response):
     """Public Google sign-in config — lets the frontend render the button without its own env var."""
     client_id = settings.GOOGLE_CLIENT_ID or None
     config = GoogleConfigResponse(enabled=client_id is not None, client_id=client_id)
+    is_production = settings.APP_ENV == "production" or not settings.DEBUG
+    response.headers["Cache-Control"] = (
+        "public, max-age=3600, stale-while-revalidate=86400" if is_production else "no-cache"
+    )
     return {"data": config.model_dump(), "meta": {}}
 
 

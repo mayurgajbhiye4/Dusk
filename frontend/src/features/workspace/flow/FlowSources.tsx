@@ -62,6 +62,8 @@ interface FlowSourcesProps {
   onSourceRemoved: (sourceId: string) => void;
   /** Side-by-side layout: a column of rows in its own panel, as tall as the map. Otherwise the rows wrap as a strip. */
   wide: boolean;
+  /** Fills the parent container height with internal scrolling (used for the dedicated mobile Sources tab). */
+  fillHeight?: boolean;
   /** Whether the sidebar is folded horizontally to its icon rail (wide) or header bar (narrow). */
   collapsed?: boolean;
   /** Toggles the sidebar between expanded and folded. */
@@ -138,8 +140,8 @@ function getHistorySectionLayoutClass(isHistoryOpen: boolean, wide: boolean): st
   return 'max-h-[45%] shrink';
 }
 
-function getSourcesSectionLayoutClass(wide: boolean): string {
-  return wide ? 'flex-1' : 'shrink-0';
+function getSourcesSectionLayoutClass(scrollVertically: boolean): string {
+  return scrollVertically ? 'flex-1' : 'shrink-0';
 }
 
 function getPendingStatusText(pending: PendingSource): string {
@@ -1021,6 +1023,7 @@ function SourceRowItem({
 
 interface SourcesListContentProps {
   wide: boolean;
+  fillHeight?: boolean;
   empty: boolean;
   rows: FlowRow[];
   litIds: Set<string>;
@@ -1044,6 +1047,7 @@ interface SourcesListContentProps {
 
 function SourcesListContent({
   wide,
+  fillHeight = false,
   empty,
   rows,
   litIds,
@@ -1065,7 +1069,7 @@ function SourcesListContent({
   onSourceRemoved,
 }: Readonly<SourcesListContentProps>) {
   return (
-    <div className={cn('min-h-0 px-1.5 py-1.5', wide && 'sidebar-scroll flex-1 overflow-y-auto')}>
+    <div className={cn('min-h-0 px-1.5 py-1.5', (wide || fillHeight) && 'sidebar-scroll flex-1 overflow-y-auto')}>
       {empty ? (
         // An empty session offers each kind of source as a tile
         <EmptySourcesGrid wide={wide} addSource={addSource} onOpenLibrary={onOpenLibrary} />
@@ -1125,6 +1129,7 @@ interface ExpandedSidebarProps {
   sessionId: string | null;
   onSourceRemoved: (sourceId: string) => void;
   wide: boolean;
+  fillHeight?: boolean;
   dragOver: boolean;
   dropHandlers: DropHandlers;
   history?: SidebarHistoryProps;
@@ -1155,6 +1160,7 @@ function ExpandedSidebar({
   sessionId,
   onSourceRemoved,
   wide,
+  fillHeight = false,
   dragOver,
   dropHandlers,
   history,
@@ -1180,13 +1186,15 @@ function ExpandedSidebar({
     />
   );
 
+  const scrollVertically = wide || fillHeight;
+
   return (
     <section
       aria-label={hasSidebarChrome ? 'Workspace sidebar' : 'Sources in this session'}
       className={cn(
         // Its own panel, on the same ground as the map beside it, so nothing sits straight on the photo
         'ws-panel relative flex min-h-0 shrink-0 flex-col overflow-hidden transition-colors',
-        wide && 'h-full',
+        scrollVertically && 'h-full',
         dragOver && 'outline-2 outline-offset-2 outline-dashed outline-[var(--ws-accent)]/60'
       )}
       {...dropHandlers}
@@ -1218,7 +1226,7 @@ function ExpandedSidebar({
         className={cn(
           'flex min-h-0 flex-col',
           hasSidebarChrome && 'border-t border-[var(--ws-line)]',
-          getSourcesSectionLayoutClass(wide)
+          getSourcesSectionLayoutClass(scrollVertically)
         )}
       >
         {hasSidebarChrome && (
@@ -1231,6 +1239,7 @@ function ExpandedSidebar({
 
         <SourcesListContent
           wide={wide}
+          fillHeight={fillHeight}
           empty={empty}
           rows={rows}
           litIds={litIds}
@@ -1287,6 +1296,7 @@ export default function FlowSources({
   sessionId,
   onSourceRemoved,
   wide,
+  fillHeight = false,
   collapsed = false,
   onToggleCollapse,
   history,
@@ -1356,6 +1366,7 @@ export default function FlowSources({
       sessionId={sessionId}
       onSourceRemoved={onSourceRemoved}
       wide={wide}
+      fillHeight={fillHeight}
       dragOver={dragOver}
       dropHandlers={dropHandlers}
       history={history}

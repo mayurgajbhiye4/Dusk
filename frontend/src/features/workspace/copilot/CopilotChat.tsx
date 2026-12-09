@@ -357,13 +357,13 @@ export default function CopilotChat({
 
       {/* Thread from the first message on, or centered welcome + suggested question cards above the composer */}
       {promptBox ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sidebar-scroll">
-          <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col justify-between gap-6">
-            <div className="my-auto pt-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-4 sidebar-scroll sm:px-5 sm:py-6">
+          <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col justify-between gap-5 sm:gap-6">
+            <div className="my-auto pt-2 sm:pt-4">
               <p className="text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--ws-ink-faint)]">
                 Research Chat
               </p>
-              <h1 className="mt-1.5 text-[24px] font-semibold tracking-[-0.02em] text-[var(--ws-ink)] sm:text-[28px]">
+              <h1 className="mt-1.5 text-[22px] font-semibold tracking-[-0.02em] text-[var(--ws-ink)] sm:text-[28px]">
                 {sessionTitle || 'New research'}
               </h1>
               <p className="mt-2 max-w-[54ch] text-[14px] leading-relaxed text-[var(--ws-ink-soft)]">
@@ -386,7 +386,7 @@ export default function CopilotChat({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className="ui-in-fade min-h-0 flex-1 overflow-y-auto px-5 py-6 sidebar-scroll"
+          className="ui-in-fade min-h-0 flex-1 overflow-y-auto px-3.5 py-4 sidebar-scroll sm:px-5 sm:py-6"
           aria-live="polite"
         >
           <div className="mx-auto min-h-full w-full max-w-[760px]">
@@ -909,7 +909,7 @@ function CopilotComposer({
   };
 
   return (
-    <div className={cn('mx-auto w-full max-w-[760px] shrink-0 space-y-2 px-4 pb-4', promptBox && 'pt-1')}>
+    <div className={cn('mx-auto w-full max-w-[760px] shrink-0 space-y-2 px-3 pb-3 sm:px-4 sm:pb-4', promptBox && 'pt-1')}>
       {ingest.items.length > 0 && <IngestStatus items={ingest.items} onRetry={ingest.onRetry} onDismiss={ingest.onDismiss} />}
 
       {/* What's being asked about: the source the map is narrowed to, and the concept picked on it (its card is on the map) */}

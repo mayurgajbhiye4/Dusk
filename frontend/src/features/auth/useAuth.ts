@@ -45,7 +45,10 @@ export function useAuth() {
     mutationFn: authApi.logout,
     onSettled: () => {
       localStorage.removeItem('airw_token');
-      queryClient.clear();
+      queryClient.removeQueries({
+        predicate: (query) => !(query.queryKey[0] === 'auth' && query.queryKey[1] === 'google-config'),
+      });
+      queryClient.setQueryData(['auth', 'me'], null);
       void navigate('/');
     },
   });

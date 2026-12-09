@@ -14,18 +14,18 @@ const SOURCE_TYPES = ['YouTube videos', 'PDFs', 'GitHub repos', 'Web pages', 'No
 /** The close of the visitor page: a two-line call to action over the last landscape, then the footer. */
 export default function MarketingFooter({ onStart }: Readonly<{ onStart: () => void }>) {
   return (
-    <div className="flex min-h-[100dvh] flex-col">
-      <section aria-labelledby="mk-cta" className="flex flex-1 flex-col items-center justify-center px-4 py-24 text-center sm:px-6">
+    <div className="flex min-h-[82dvh] flex-col sm:min-h-[100dvh]">
+      <section aria-labelledby="mk-cta" className="flex flex-1 flex-col items-center justify-center px-4 py-16 text-center sm:px-6 sm:py-24">
         <Reveal stagger className="flex flex-col items-center">
           <h2
             id="mk-cta"
-            className="ui-reveal-up on-space text-balance font-reading text-[44px] font-semibold leading-[1.02] tracking-[-0.025em] text-[var(--ws-ink)] sm:text-[72px]"
+            className="ui-reveal-up on-space text-balance font-reading text-[38px] font-semibold leading-[1.02] tracking-[-0.025em] text-[var(--ws-ink)] xs:text-[44px] sm:text-[72px]"
           >
             Read less.
             <br />
             Know more.
           </h2>
-          <div className="ui-reveal-up mt-9 flex flex-wrap items-center justify-center gap-3" style={introDelay(140)}>
+          <div className="ui-reveal-up mt-7 flex flex-wrap items-center justify-center gap-3 sm:mt-9" style={introDelay(140)}>
             <ArrowCta
               onClick={onStart}
               className="h-11 text-[14px] font-semibold text-[var(--ws-on-accent)]"
@@ -43,8 +43,8 @@ export default function MarketingFooter({ onStart }: Readonly<{ onStart: () => v
         </Reveal>
       </section>
 
-      <footer className="relative overflow-hidden border-t border-[var(--ws-line)] bg-[var(--mk-footer)] px-4 pt-10 backdrop-blur-md sm:px-6">
-        <div className="mx-auto grid w-full max-w-[1120px] grid-cols-2 gap-10 sm:grid-cols-[2fr_1fr_1fr]">
+      <footer className="relative overflow-hidden border-t border-[var(--ws-line)] bg-[var(--mk-footer)] px-4 pt-8 backdrop-blur-md sm:px-6 sm:pt-10">
+        <div className="mx-auto grid w-full max-w-[1120px] grid-cols-2 gap-8 sm:grid-cols-[2fr_1fr_1fr] sm:gap-10">
           <div className="col-span-2 flex flex-col items-start gap-4 sm:col-span-1">
             <Wordmark />
             <p className="max-w-[300px] text-[14px] leading-relaxed text-[var(--ws-ink-soft)]">
