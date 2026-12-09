@@ -242,20 +242,24 @@ function buildFlowRows(
   entityCountBySource: Map<string, number>,
   sessionId: string | null
 ): FlowRow[] {
-  const added = sources.map((s) => ({
-    id: s.id,
-    sourceId: s.id,
-    kind: getSourceKind(s),
-    title: getSourceTitle(s),
-    origin: sourceOrigin(s),
-    conceptCount: entityCountBySource.get(s.id) ?? 0,
-  }));
+  const added = sources
+    .filter((s) => s.status !== 'failed')
+    .map((s) => ({
+      id: s.id,
+      sourceId: s.id,
+      kind: getSourceKind(s),
+      title: getSourceTitle(s),
+      origin: sourceOrigin(s),
+      conceptCount: entityCountBySource.get(s.id) ?? 0,
+    }));
   // A finished one stays until the session's list has it, so the row doesn't blink out in between.
+  // Failed extractions aren't shown in Sources (their error & retry stay in the chat ingest status).
   // Newest first, like the list, so they sit above the pages still to load
   const inFlight = pending
     .filter(
       (p) =>
         (p.targetSessionId ?? null) === sessionId &&
+        p.status !== 'failed' &&
         (p.status !== 'ready' || !added.some((s) => s.title === p.title))
     )
     .map((p) => ({ id: `pending:${p.tempId}`, kind: p.kind, title: p.title, origin: '', pending: p }));
@@ -539,7 +543,7 @@ function useLibraryAdd(sessionId: string | null, ensureSession: (title: string) 
     async (source: Source) => {
       setLibraryAdd({ status: 'adding', sourceId: source.id });
       try {
-        const target = sessionId ?? (await ensureSession(getSourceTitle(source)));
+        const target = sessionId ?? (await ensureSession('New Session'));
         await sessionsApi.addLibrarySource(target, source.id);
         // The card keeps "Adding…" until the session's list has it, so it goes straight to "In this session"
         await queryClient.invalidateQueries({ queryKey: ['session-sources', target] });
@@ -793,8 +797,8 @@ export default function UnifiedWorkspace({
 
   const selection = useWorkspaceSelection(isAuthenticated, sessionId, sessionSourceIds, chat.messages, knowledge.graph);
 
-  // Finished ones linger in the copilot's status list, but the library already lists them
-  const dockPending = useMemo(() => ingest.pending.filter((p) => p.status !== 'ready'), [ingest.pending]);
+  // Only in-flight ingests show in the library dock; finished ones are in the list, failed ones stay in chat ingest status
+  const dockPending = useMemo(() => ingest.pending.filter((p) => p.status === 'ingesting'), [ingest.pending]);
   const entityCountBySource = useMemo(() => buildEntityCountBySource(knowledge.graph), [knowledge.graph]);
   // Concepts named in an answer, matched to the knowledge map by name so the answer can show them there
   const conceptsByLabel = useMemo(() => buildConceptsByLabel(knowledge.graph), [knowledge.graph]);

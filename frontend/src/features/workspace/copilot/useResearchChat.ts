@@ -303,6 +303,8 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
       } finally {
         release();
         void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+        void queryClient.invalidateQueries({ queryKey: ['session-sources', targetId] });
+        void queryClient.invalidateQueries({ queryKey: ['sources'] });
         void queryClient.invalidateQueries({ queryKey: ['chat', targetId] });
       }
       return true;

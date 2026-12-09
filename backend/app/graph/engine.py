@@ -6,7 +6,7 @@ from typing import Any, NamedTuple
 from dotenv import load_dotenv
 from langchain_core.prompts import PromptTemplate
 from langchain_google_genai import ChatGoogleGenerativeAI
-from neo4j import GraphDatabase
+from neo4j import GraphDatabase, NotificationDisabledClassification
 from pydantic import BaseModel
 
 from app.core.config import settings
@@ -200,6 +200,10 @@ def _valid_edges(raw_edges: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 NEO4J_RETRY_SECONDS = 30
 PIPELINE_GRAPH_DB_SCOPE = "pipeline:graph_db"
+NEO4J_SCHEMA_CONSTRAINTS = (
+    "CREATE CONSTRAINT user_id_unique IF NOT EXISTS FOR (u:User) REQUIRE u.id IS UNIQUE",
+    "CREATE CONSTRAINT document_id_unique IF NOT EXISTS FOR (d:Document) REQUIRE d.id IS UNIQUE",
+)
 
 
 class Neo4jGraphEngine:
@@ -217,14 +221,37 @@ class Neo4jGraphEngine:
         self._last_attempt = time.monotonic()
         driver = None
         try:
-            driver = GraphDatabase.driver(self.uri, auth=(self.user, self.password))
+            driver = GraphDatabase.driver(
+                self.uri,
+                auth=(self.user, self.password),
+                notifications_disabled_classifications=[
+                    NotificationDisabledClassification.UNRECOGNIZED
+                ],
+            )
             driver.verify_connectivity()
             self._driver = driver
+            self._ensure_schema()
             print("Connected to Neo4j successfully.")
         except Exception as e:
             if driver is not None:
                 driver.close()
             print(f"Failed to connect to Neo4j: {e}. Ensure Neo4j is running.")
+
+    def _ensure_schema(self) -> None:
+        """Create idempotent uniqueness constraints for core node lookups (User.id, Document.id).
+
+        Registers core labels and the `id` property key on fresh databases and provides
+        indexed lookups. Failures are logged and ignored so read-only or legacy instances
+        still connect cleanly.
+        """
+        if not self._driver:
+            return
+        try:
+            with self._driver.session() as session:
+                for constraint in NEO4J_SCHEMA_CONSTRAINTS:
+                    session.run(constraint).consume()
+        except Exception as e:
+            print(f"Warning: failed to ensure Neo4j schema constraints: {e}")
 
     @property
     def driver(self):
