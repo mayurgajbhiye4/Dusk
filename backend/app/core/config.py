@@ -33,9 +33,9 @@ class Settings(BaseSettings):
 
     # ── AI / LLM ─────────────────────────────────────────────────────────
     GEMINI_API_KEY: str = ""
-    LLM_MODEL: str = "gemini-2.0-flash"
+    LLM_MODEL: str = "gemini-3.5-flash"
     # Faster/cheaper model for auxiliary tasks (evidence grading, graph extraction, curiosity prompts); empty falls back to LLM_MODEL
-    LLM_FAST_MODEL: str = ""
+    LLM_FAST_MODEL: str = "gemini-3.5-flash-lite"
     # Minimize/disable thinking tokens (billed at output rate) on auxiliary structured/JSON LLM calls.
     # Gemini 3+ models use thinking_level ("minimal"/"low"/"medium"/"high"); Gemini 2.5 uses thinking_budget (int).
     LLM_AUX_THINKING_LEVEL: str = "minimal"
