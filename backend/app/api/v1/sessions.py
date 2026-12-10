@@ -21,6 +21,7 @@ from app.db.models.user import User
 from app.schemas.pagination import PageLimit, PageSkip
 from app.schemas.sessions import SessionCreate, SessionRead, SessionUpdate
 from app.schemas.sources import SourceCreate, SourceRead
+from app.services.session_lifecycle import InvalidSessionTransition
 from app.services.session_service import (
     SessionSortKey,
     SessionStatusFilter,
@@ -126,9 +127,12 @@ async def update_session_endpoint(
     current_user: User = Depends(get_current_user),
 ):
     """Update a specific session title, status, summary, or pinned state."""
-    session = await update_session(
-        db, session_id=session_id, session_in=session_in, user_id=current_user.id
-    )
+    try:
+        session = await update_session(
+            db, session_id=session_id, session_in=session_in, user_id=current_user.id
+        )
+    except InvalidSessionTransition as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not session:
         raise HTTPException(status_code=404, detail=SESSION_NOT_FOUND)
     return session

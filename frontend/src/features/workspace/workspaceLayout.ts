@@ -15,8 +15,19 @@ export const CONTENT_TOP = BAR_TOP + BAR_HEIGHT + GAP;
 export const PANEL_HEADER_HEIGHT = 48;
 
 export const SOURCES_WIDTH = 288;
+/** Adjustable bounds for the left Sources & Library sidebar on desktop. */
+export const SOURCES_MIN_WIDTH = 240;
+export const SOURCES_MAX_WIDTH = 480;
+/** Tighter upper bound on medium desktop viewports (1024px–1199px) so center chat stays roomy. */
+export const SOURCES_COMPACT_MAX_WIDTH = 360;
 /** The sources column folded to a rail, matching the studio rail. */
 export const SOURCES_RAIL_WIDTH = 56;
+
+export function clampSourcesWidth(width: number, maxWidth = SOURCES_MAX_WIDTH): number {
+  const safeMax = Math.max(SOURCES_MIN_WIDTH, maxWidth);
+  if (!Number.isFinite(width)) return SOURCES_WIDTH;
+  return Math.min(safeMax, Math.max(SOURCES_MIN_WIDTH, Math.round(width)));
+}
 /** The Studio (MapView) column on the right: its usual width, expanded, and folded to a rail. */
 export const STUDIO_WIDTH = 380;
 export const STUDIO_EXPANDED_WIDTH = 660;

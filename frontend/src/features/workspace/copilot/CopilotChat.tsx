@@ -292,7 +292,7 @@ export default function CopilotChat({
   findConcept,
   onFocusConcept,
 }: Readonly<CopilotChatProps>) {
-  const { messages, status, step, activity, isLoadingHistory, send, stop, isRateLimited, cooldownSec } = chat;
+  const { messages, status, step, activity, isLoadingHistory, isHistoryError, retryHistory, send, stop, isRateLimited, cooldownSec } = chat;
   const starters = useStarterQuestions(promptBox);
   const [input, setInput] = useState('');
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -301,7 +301,7 @@ export default function CopilotChat({
   useDraftSync(draft, entityFocus, input, setInput, inputRef);
   useAutoResizeTextarea(inputRef, input);
 
-  const hasThread = !promptBox && !isLoadingHistory && messages.length > 0;
+  const hasThread = !promptBox && !isLoadingHistory && !isHistoryError && messages.length > 0;
   const { scrollRef, contentRef, pinToBottom, handleScroll } = useThreadAutoScroll({
     sessionId,
     hasThread,
@@ -389,9 +389,11 @@ export default function CopilotChat({
           className="ui-in-fade min-h-0 flex-1 overflow-y-auto px-3.5 py-4 sidebar-scroll sm:px-5 sm:py-6"
           aria-live="polite"
         >
-          <div className="mx-auto min-h-full w-full max-w-[760px]">
+          <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col">
             <CopilotThreadBody
               isLoadingHistory={isLoadingHistory}
+              isHistoryError={isHistoryError}
+              onRetryHistory={retryHistory}
               messages={messages}
               suggestions={suggestions}
               sessionTitle={sessionTitle}
@@ -613,6 +615,8 @@ function ConversationTurn({
 
 interface CopilotThreadBodyProps {
   isLoadingHistory: boolean;
+  isHistoryError: boolean;
+  onRetryHistory: () => void;
   messages: ChatMessage[];
   suggestions: string[];
   sessionTitle?: string;
@@ -634,6 +638,8 @@ interface CopilotThreadBodyProps {
 
 function CopilotThreadBody({
   isLoadingHistory,
+  isHistoryError,
+  onRetryHistory,
   messages,
   suggestions,
   sessionTitle,
@@ -654,14 +660,28 @@ function CopilotThreadBody({
 }: Readonly<CopilotThreadBodyProps>) {
   if (isLoadingHistory) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[var(--ws-ink-soft)]">
-        <Loader2 size={15} className="animate-spin text-[var(--ws-accent)]" /> Loading conversation
+      <div role="status" className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[var(--ws-ink-soft)]">
+        <Loader2 size={15} className="animate-spin text-[var(--ws-accent)]" aria-hidden /> Loading conversation
+      </div>
+    );
+  }
+  if (isHistoryError) {
+    return (
+      <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
+        <p className="max-w-[36ch] text-[13.5px] leading-relaxed text-[var(--ws-ink-soft)]">Couldn't load this conversation.</p>
+        <button
+          type="button"
+          onClick={onRetryHistory}
+          className="ui-press h-9 rounded-full bg-[var(--ws-card-hover)] px-4 text-[13px] font-medium text-[var(--ws-ink)] ring-1 ring-[var(--ws-line)] hover:ring-[var(--ws-line-strong)] cursor-pointer"
+        >
+          Try again
+        </button>
       </div>
     );
   }
   if (messages.length === 0) {
     return (
-      <div className="flex min-h-full flex-col justify-between gap-6 pb-1">
+      <div className="flex flex-1 flex-col justify-between gap-6 pb-1">
         <div className="my-auto pt-4">
           <p className="text-[12px] font-medium uppercase tracking-[0.06em] text-[var(--ws-ink-faint)]">
             Research Session

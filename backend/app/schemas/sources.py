@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.db.models.source import SourceStatus, SourceType
 
@@ -68,21 +68,22 @@ class SourceRead(BaseModel):
     updated_at: datetime
     last_indexed_at: datetime | None = None
 
-    @field_validator("chunk_count", mode="before")
-    @classmethod
-    def populate_chunk_count(cls, v, info):
-        if v is not None:
-            return v
-        data = info.data if hasattr(info, "data") else {}
-        meta = data.get("metadata", {})
-        return meta.get("chunk_count", 0) if isinstance(meta, dict) else 0
-
     @field_validator("metadata", mode="before")
     @classmethod
     def ensure_dict(cls, v):
         if v is None:
             return {}
         return v
+
+    @model_validator(mode="after")
+    def populate_chunk_count(self):
+        if self.chunk_count is None:
+            self.chunk_count = 0
+        if self.chunk_count == 0 and isinstance(self.metadata, dict):
+            meta_count = self.metadata.get("chunk_count")
+            if isinstance(meta_count, int):
+                self.chunk_count = meta_count
+        return self
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 

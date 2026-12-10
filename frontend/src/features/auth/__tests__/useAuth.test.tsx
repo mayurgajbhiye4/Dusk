@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
@@ -82,5 +82,47 @@ describe('useAuth', () => {
 
     expect(localStorage.getItem('airw_token')).toBe('tok-google');
     expect(result.current.location.pathname).toBe('/');
+  });
+
+  it('stays optimistically authenticated while /auth/me validates a stored token in the background', async () => {
+    localStorage.setItem('airw_token', 'stored-jwt');
+    let resolveMe!: (user: { id: string; email: string; name: string; is_active: boolean; created_at: string }) => void;
+    vi.mocked(authApi.me).mockReturnValue(
+      new Promise((resolve) => {
+        resolveMe = resolve;
+      })
+    );
+
+    const { result } = renderHook(() => useAuth(), { wrapper: createWrapper('/sessions/s-123') });
+
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.isAuthenticated).toBe(true);
+    expect(result.current.user).toBeUndefined();
+
+    act(() => {
+      resolveMe({
+        id: 'u1',
+        email: 'ada@example.com',
+        name: 'Ada',
+        is_active: true,
+        created_at: '2026-01-01T00:00:00Z',
+      });
+    });
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.isAuthenticated).toBe(true);
+    expect(result.current.user?.name).toBe('Ada');
+  });
+
+  it('clears authenticated state if /auth/me rejects a stored token', async () => {
+    localStorage.setItem('airw_token', 'expired-jwt');
+    vi.mocked(authApi.me).mockRejectedValue(new Error('Unauthorized'));
+
+    const { result } = renderHook(() => useAuth(), { wrapper: createWrapper('/sessions/s-123') });
+
+    expect(result.current.isAuthenticated).toBe(true);
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.isAuthenticated).toBe(false);
+    expect(result.current.user).toBeUndefined();
   });
 });

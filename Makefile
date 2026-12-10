@@ -62,5 +62,5 @@ test: backend-test frontend-test ## Run all tests
 lint: backend-lint frontend-lint ## Run all linters
 
 install: ## Install all dependencies
-	cd backend && pip install -r requirements.txt
+	cd backend && pip install "torch>=2.13.0" --index-url https://download.pytorch.org/whl/cpu && pip install -r requirements.txt
 	cd frontend && npm install

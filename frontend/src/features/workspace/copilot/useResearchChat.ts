@@ -201,7 +201,13 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
     enabled: Boolean(sessionId),
   });
 
-  const { data: history, isLoading: isLoadingHistory } = useQuery({
+  const {
+    data: history,
+    isLoading: isLoadingHistory,
+    isFetching: isFetchingHistory,
+    isError: historyFailed,
+    refetch: refetchHistory,
+  } = useQuery({
     queryKey: ['chat', sessionId],
     queryFn: () => chatApi.getMessages(sessionId!),
     enabled: Boolean(sessionId),
@@ -319,7 +325,10 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
     step: turn.step,
     // Searches, evidence checks and retries of the reply in progress
     activity: turn.phase === 'idle' ? NO_ACTIVITY : turn.activity,
-    isLoadingHistory: Boolean(sessionId) && isLoadingHistory,
+    isLoadingHistory: Boolean(sessionId) && (isLoadingHistory || (historyFailed && isFetchingHistory && history === undefined)),
+    // A failed load with nothing cached must not look like an empty conversation.
+    isHistoryError: Boolean(sessionId) && historyFailed && !isFetchingHistory && history === undefined,
+    retryHistory: () => void refetchHistory(),
     send,
     stop,
     isRateLimited,

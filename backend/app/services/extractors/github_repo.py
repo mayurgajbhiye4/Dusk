@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import re
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 import httpx
 
@@ -146,16 +147,30 @@ def _parse_github_url(url: str) -> tuple[str, str, str, str | None]:
     """
     Returns (owner, repo, ref, subpath).
     ref defaults to 'HEAD'; subpath is None for whole-repo ingestion.
-    """
-    url = url.rstrip("/")
-    url = re.sub(r"^https?://github\.com/", "", url)
 
-    parts = url.split("/")
+    Query strings and fragments are ignored, and `www.github.com` is accepted.
+    """
+    raw = url.strip()
+    parsed = urlparse(raw)
+    if parsed.netloc:
+        host = parsed.netloc.lower()
+        if "@" in host:
+            host = host.rsplit("@", 1)[-1]
+        host = host.removeprefix("www.")
+        if ":" in host and not host.startswith("["):
+            host = host.split(":", 1)[0]
+        if host != "github.com":
+            raise ValueError(f"Cannot parse GitHub URL: {url!r}")
+        path = unquote(parsed.path)
+    else:
+        path = re.sub(r"^https?://(?:www\.)?github\.com/", "", raw, flags=re.IGNORECASE)
+        path = path.split("?", 1)[0].split("#", 1)[0]
+
+    parts = [part for part in path.strip("/").split("/") if part]
     if len(parts) < 2:
         raise ValueError(f"Cannot parse GitHub URL: {url!r}")
 
-    owner, repo = parts[0], parts[1]
-    repo = repo.removesuffix(".git")
+    owner, repo = parts[0], parts[1].removesuffix(".git")
 
     ref = "HEAD"
     subpath: str | None = None
@@ -168,9 +183,10 @@ def _parse_github_url(url: str) -> tuple[str, str, str, str | None]:
     return owner, repo, ref, subpath
 
 
-def _is_text_file(path: str, size: int) -> bool:
+def _is_text_file(path: str, size: int | None) -> bool:
     """Return True if the file looks like text and is within our size limit."""
-    if size > MAX_FILE_BYTES:
+    # A missing size (GitHub sends null for some tree entries) must not abort the whole repo.
+    if size is None or size > MAX_FILE_BYTES:
         return False
     basename = path.rsplit("/", 1)[-1].lower()
     ext = ("." + basename.rsplit(".", 1)[-1]) if "." in basename else ""
@@ -236,17 +252,18 @@ class GitHubRepoExtractor:
             tree = await self._get_tree(client, owner, repo, resolved_ref)
 
             if tree is None:
-                # Error already logged with details
+                # Error already logged with details. Text stays empty so ingestion marks the
+                # source failed instead of indexing this sentence as the repository content.
                 return {
-                    "text": (
-                        f"GitHub repository {owner}/{repo} — could not fetch file tree. "
-                        "Check that the repository is public or GITHUB_TOKEN is set in .env."
-                    ),
+                    "text": "",
                     "metadata": {
                         "repo": f"{owner}/{repo}",
                         "ref": resolved_ref,
                         "files_fetched": 0,
-                        "error": "tree_fetch_failed",
+                        "error": (
+                            f"Couldn't read {owner}/{repo}. It may be private, missing, "
+                            "or GitHub refused the request."
+                        ),
                     },
                 }
 
@@ -285,14 +302,15 @@ class GitHubRepoExtractor:
         if not files:
             logger.warning("No text files could be fetched", repo=f"{owner}/{repo}")
             return {
-                "text": (
-                    f"GitHub repository {owner}/{repo} — no text files could be fetched. "
-                    "The repo may be empty, private, or all files exceeded the size limit."
-                ),
+                "text": "",
                 "metadata": {
                     "repo": f"{owner}/{repo}",
                     "ref": resolved_ref,
                     "files_fetched": 0,
+                    "error": (
+                        f"{owner}/{repo} has no text files that can be indexed. "
+                        "It may be empty, or every file was too large or not text."
+                    ),
                 },
             }
 

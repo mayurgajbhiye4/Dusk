@@ -1,9 +1,22 @@
+import os
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 import pytest
+from dotenv import dotenv_values
 from httpx import ASGITransport, AsyncClient
 
-from app.main import app
+_BACKEND_ENV = Path(__file__).resolve().parents[1] / ".env"
+if _BACKEND_ENV.exists():
+    _env_vals = dotenv_values(_BACKEND_ENV)
+    for _db_key in ("DATABASE_URL", "DATABASE_URL_SYNC"):
+        if _db_key not in os.environ and _env_vals.get(_db_key):
+            os.environ[_db_key] = str(_env_vals[_db_key])
+
+os.environ.setdefault("GEMINI_API_KEY", "test-key")
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+from app.main import app  # noqa: E402
 
 
 @pytest.fixture

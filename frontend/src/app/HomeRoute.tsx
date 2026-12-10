@@ -1,11 +1,10 @@
 import LandingPage from '@/features/landing/LandingPage';
-import { useAuth } from '@/features/auth/useAuth';
 
-/** `/`: the research home, for visitors and signed-in users alike. */
+/**
+ * `/` and `/sessions/:sessionId`: the research home, for visitors and signed-in users alike.
+ * Does not block on `/auth/me`: when a token is stored, `useAuth` stays optimistically authenticated
+ * while validating in the background so the workspace mounts and fetches session data in parallel.
+ */
 export default function HomeRoute() {
-  const { isLoading } = useAuth();
-
-  // Wait for a stored token to resolve so a signed-in user never sees the signed-out header flash first
-  if (isLoading) return <div className="h-screen w-screen" aria-busy />;
   return <LandingPage />;
 }
