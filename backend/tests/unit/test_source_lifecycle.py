@@ -248,3 +248,39 @@ async def test_retrying_an_existing_source_ends_failed_on_an_unexpected_error(mo
     assert result.status == SourceStatus.failed
     assert result.metadata_["error"]
     db.rollback.assert_awaited_once()
+
+
+async def test_graph_extraction_runs_asynchronously_without_blocking_ingest(monkeypatch):
+    import asyncio
+    import threading
+
+    gate = threading.Event()
+    called = threading.Event()
+
+    def slow_extract(**kwargs):
+        called.set()
+        gate.wait(timeout=5.0)
+
+    fake_graph = MagicMock()
+    fake_graph.driver = object()
+    fake_graph.extract_graph_from_text.side_effect = slow_extract
+    monkeypatch.setattr("app.graph.engine.graph_engine", fake_graph)
+    monkeypatch.setattr(
+        source_service,
+        "generate_embeddings",
+        AsyncMock(return_value=[[0.1] * settings.EMBEDDING_DIMENSIONS]),
+    )
+
+    source = _source()
+    source.content_text = "Short passage for testing async graph extraction."
+    db = _db()
+
+    # ingest_source must finish immediately even while graph extraction is blocked on `gate`
+    result = await asyncio.wait_for(source_service.ingest_source(db, source), timeout=1.0)
+    assert result.status == SourceStatus.indexed
+
+    # Release the background task and let it complete cleanly
+    gate.set()
+    if source_service._background_tasks:
+        await asyncio.gather(*list(source_service._background_tasks))
+    assert called.is_set()

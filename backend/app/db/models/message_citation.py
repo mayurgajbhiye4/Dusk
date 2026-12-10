@@ -1,7 +1,7 @@
 """MessageCitation model."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -21,9 +21,9 @@ class MessageCitation(Base, UUIDMixin):
         ForeignKey("sources.id", ondelete="CASCADE"), index=True, nullable=True
     )
 
-    locator: Mapped[dict] = mapped_column(JSON, nullable=False, default={})
+    locator: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
 
     # Relationships

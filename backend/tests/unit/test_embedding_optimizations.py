@@ -160,3 +160,21 @@ async def test_skip_reembedding_unchanged_source_on_reingest(monkeypatch):
     assert result.status == SourceStatus.indexed
     assert result.metadata_["chunk_count"] == 3
     embed_mock.assert_not_called()
+
+
+async def test_large_batch_parallel_embedding_preserves_order(monkeypatch):
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    dims = settings.EMBEDDING_DIMENSIONS
+    client = MagicMock()
+    client.models.embed_content.side_effect = lambda model, contents, config: MagicMock(
+        embeddings=[MagicMock(values=[float(int(c.split()[1]))] * dims) for c in contents]
+    )
+    monkeypatch.setattr("google.genai.Client", MagicMock(return_value=client))
+
+    # 350 chunks -> 4 batches (100, 100, 100, 50) executed via ThreadPoolExecutor
+    chunks = [f"chunk {i} " + ("x" * 600) for i in range(350)]
+    vectors = await embedding_service.generate_embeddings(chunks)
+
+    assert len(vectors) == 350
+    assert client.models.embed_content.call_count == 4
+    assert [v[0] for v in vectors] == [float(i) for i in range(350)]

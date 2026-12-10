@@ -36,6 +36,8 @@ interface FlowSourcesProps {
   rows: FlowRow[];
   /** How many sources the session holds, loaded or not; the rows can be just the first pages. */
   total?: number;
+  /** True while the first page of session sources is still loading. */
+  isLoading?: boolean;
   /** More sources are on the server; `onLoadMore` fetches the next page. */
   hasMore?: boolean;
   loadingMore?: boolean;
@@ -1024,6 +1026,7 @@ function SourceRowItem({
 interface SourcesListContentProps {
   wide: boolean;
   fillHeight?: boolean;
+  isLoading: boolean;
   empty: boolean;
   rows: FlowRow[];
   litIds: Set<string>;
@@ -1048,6 +1051,7 @@ interface SourcesListContentProps {
 function SourcesListContent({
   wide,
   fillHeight = false,
+  isLoading,
   empty,
   rows,
   litIds,
@@ -1069,8 +1073,13 @@ function SourcesListContent({
   onSourceRemoved,
 }: Readonly<SourcesListContentProps>) {
   return (
-    <div className={cn('min-h-0 px-1.5 py-1.5', (wide || fillHeight) && 'sidebar-scroll flex-1 overflow-y-auto')}>
-      {empty ? (
+    <div className={cn('min-h-0 px-1.5 py-1.5', (wide || fillHeight) && 'sidebar-scroll flex-1 overflow-y-auto', isLoading && empty && 'flex flex-col')}>
+      {isLoading && empty ? (
+        <output className="flex flex-1 items-center justify-center gap-2 py-8 text-[12.5px] text-[var(--ws-ink-soft)]">
+          <Loader2 size={14} className="animate-spin text-[var(--ws-accent)]" aria-hidden />
+          Loading sources
+        </output>
+      ) : empty ? (
         // An empty session offers each kind of source as a tile
         <EmptySourcesGrid wide={wide} addSource={addSource} onOpenLibrary={onOpenLibrary} />
       ) : (
@@ -1110,6 +1119,7 @@ function SourcesListContent({
 
 interface ExpandedSidebarProps {
   rows: FlowRow[];
+  isLoading: boolean;
   empty: boolean;
   count: number;
   hasMore: boolean;
@@ -1141,6 +1151,7 @@ interface ExpandedSidebarProps {
 
 function ExpandedSidebar({
   rows,
+  isLoading,
   empty,
   count,
   hasMore,
@@ -1240,6 +1251,7 @@ function ExpandedSidebar({
         <SourcesListContent
           wide={wide}
           fillHeight={fillHeight}
+          isLoading={isLoading}
           empty={empty}
           rows={rows}
           litIds={litIds}
@@ -1279,6 +1291,7 @@ function ExpandedSidebar({
 export default function FlowSources({
   rows,
   total,
+  isLoading = false,
   hasMore = false,
   loadingMore = false,
   onLoadMore,
@@ -1347,6 +1360,7 @@ export default function FlowSources({
   return (
     <ExpandedSidebar
       rows={rows}
+      isLoading={isLoading}
       empty={empty}
       count={count}
       hasMore={hasMore}

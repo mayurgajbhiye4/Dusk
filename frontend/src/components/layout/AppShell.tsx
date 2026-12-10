@@ -3,16 +3,8 @@ import TopBar from './TopBar';
 import { useAuth } from '@/features/auth/useAuth';
 
 export default function AppShell() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated } = useAuth();
   const location = useLocation();
-
-  if (isLoading) {
-    return (
-      <div className="flex h-screen items-center justify-center text-muted-foreground text-sm">
-        Loading...
-      </div>
-    );
-  }
 
   if (!isAuthenticated) {
     return <Navigate to="/" replace />;

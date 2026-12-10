@@ -177,10 +177,10 @@ export default function SessionsBrowser({
 
   const isCustomQuery = statusFilter !== 'all' || sortBy !== 'last_activity';
   const filteredList = useSessionsList(isCustomQuery, { status: statusFilter, sort: sortBy });
+  // Fetch pinned sessions in parallel with the main sessions list rather than waiting for list.isLoading
   const pinnedQuery = useQuery({
     queryKey: ['sessions', 'pinned'] as const,
     queryFn: () => sessionsApi.listSessions({ pinned: true, limit: 100 }),
-    enabled: !list.isLoading,
   });
   const activeList = isCustomQuery ? filteredList : list;
   const {
@@ -390,7 +390,7 @@ export default function SessionsBrowser({
           </form>
 
           {/* ── Top Shelf: Pinned / Continue Researching ── */}
-          {!list.isLoading && shelfSessions.length > 0 && (
+          {(hasExplicitPins || !list.isLoading) && shelfSessions.length > 0 && (
             <section aria-label={hasExplicitPins ? 'Pinned sessions' : 'Continue researching'} className="space-y-3.5">
               <div className="flex items-center justify-between gap-2 px-1">
                 <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--ws-ink)]">

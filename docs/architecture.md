@@ -116,13 +116,17 @@ Lifecycles with failure paths or races are defined in one place each. Change the
 | Lifecycle | Where it's defined | States |
 | --- | --- | --- |
 | Chat turn | `frontend/src/features/workspace/copilot/chatTurn.ts` (pure reducer) | `idle → thinking ⇄ streaming → idle` |
-| Source added in the UI | `PendingSource` in `frontend/src/features/workspace/useWorkspaceData.ts` | `ingesting (reading → indexing) → ready \| failed`, `failed → ingesting` |
+| Source added in the UI | `frontend/src/features/workspace/pendingIngest.ts` (pure reducer) | `ingesting (reading → indexing) → ready \| failed`, `failed → ingesting` |
+| Library source added to a session | `frontend/src/features/workspace/libraryAdd.ts` (pure reducer) | `idle → adding → idle \| error`, `error → adding` |
 | Source ingestion | `backend/app/services/source_lifecycle.py` (`TRANSITIONS`) | `pending → processing → indexed \| failed`, `indexed → stale`, `failed \| stale \| indexed \| processing (expired lease) → processing` |
+| Session status | `backend/app/services/session_lifecycle.py` (`TRANSITIONS`) | `draft → active \| archived`, `active ⇄ archived` |
 | Evidence retrieval loop | `backend/app/agent/graph.py` (LangGraph) | `retrieve → evaluate (grade + refine + plan) → retrieve \| generate` |
 
 Rules these rely on:
 
 - `Source.status` is only written through `transition_source()`.
+- `ResearchSession.status` is only written through `transition_session()`. A session starts as `draft`; repeating its current status changes nothing.
+- A pending-source event applies only while that row is still ingesting on the attempt the event names. A library-add result applies only to the request that is still `adding`.
 - Only Gemini embeddings are ever stored; there is no local fallback. When Gemini is down, rate-limited, or has no `GEMINI_API_KEY`, `generate_embeddings` raises `EmbeddingUnavailable`, nothing is saved, the source ends in `failed`, and adding it again retries. At query time, library search is skipped cleanly.
 - An in-flight source is only trusted for `INGEST_LEASE` (15 minutes). Ingestion runs inside the request, so a crash leaves nothing to finish it; after the lease, the next library listing (`skip=0`) marks it `failed`, and adding the URL again takes it over.
 - The server does not save failed or stopped chat replies. The reducer keeps them in `unsaved` and overlays them on history syncs.

@@ -2,7 +2,7 @@
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, ForeignKey, String
 from sqlalchemy import Enum as SQLEnum
@@ -36,7 +36,7 @@ class ChatMessage(Base, UUIDMixin):
         SQLEnum(MessageStatus), nullable=False, default=MessageStatus.completed
     )
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=datetime.utcnow, nullable=False
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
     # Follow-up questions offered after an assistant answer
     suggested_questions: Mapped[list | None] = mapped_column(JSON, nullable=True)

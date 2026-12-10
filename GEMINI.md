@@ -8,3 +8,8 @@
   - Text: primary `#f4f4f5`, body `#d4d4d8`, muted `#a1a1aa`, negative/before highlight `#f87171`.
   - For implemented changes, label columns simply **Before**, **After**, and **Net Savings** (do not include plan/option labels like "Option A/B" or "IMPLEMENTED" badges).
   - Keep the image strictly focused on the metrics table and model/pricing header — omit extra footer callouts (e.g., "Bonus Fix") and test-pass counts (e.g., "unit tests passing").
+
+# Backend Python Formatting & Linting (CI Gate)
+- Backend CI runs `ruff check backend/` and `ruff format --check backend/` against the root `pyproject.toml`.
+- A workspace `PostToolUse` hook (`.agents/hooks.json` -> `.agents/hooks/ruff_check.py`) automatically runs `ruff format` and `ruff check --fix` on any `.py` file created or edited under `backend/`.
+- Before finishing any task that creates or modifies Python files under `backend/`, always verify both `.\backend\myenv\Scripts\ruff.exe check backend/` and `.\backend\myenv\Scripts\ruff.exe format --check backend/` pass cleanly.

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.research_session import ResearchSession, SessionMode, SessionStatus
 from app.schemas.sessions import SessionCreate, SessionUpdate
+from app.services.session_lifecycle import transition_session
 
 SessionStatusFilter = Literal["all", "active", "archived"]
 SessionSortKey = Literal["last_activity", "newest", "most_sources", "title"]
@@ -151,12 +152,12 @@ async def update_session(
     session = await get_session(db, session_id=session_id, user_id=user_id)
     if not session:
         return None
+    if session_in.status is not None:
+        transition_session(session, session_in.status)
     if session_in.title is not None:
         session.title = session_in.title
     if session_in.session_summary is not None:
         session.session_summary = session_in.session_summary
-    if session_in.status is not None:
-        session.status = session_in.status
     if session_in.source_policy is not None:
         session.source_policy = session_in.source_policy
     if session_in.is_pinned is not None:
@@ -494,7 +495,7 @@ def derive_session_title_from_source(source) -> str | None:
 
 def is_default_session_title(title: str | None, user_query: str = "") -> bool:
     """True when the session still has a placeholder or truncated title that should be replaced."""
-    if not title:
+    if not title or not isinstance(title, str):
         return True
     stripped = title.strip()
     if not stripped or stripped.lower() in _PLACEHOLDER_TITLES:

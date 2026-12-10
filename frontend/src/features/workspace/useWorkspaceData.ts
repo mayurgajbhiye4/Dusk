@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { MAX_UPLOAD_MB, sourcesApi, type Source } from '@/api/sources';
 import { sessionsApi } from '@/api/sessions';
 import { knowledgeApi, type KnowledgeGraphData } from '@/api/knowledge';
 import { rateLimitManager } from '@/lib/rateLimitManager';
 import { normalizeSourceTitle } from '@/lib/formatters';
+import { pendingIngestReducer, type IngestingSource, type PendingSource } from './pendingIngest';
 import { getSourceError, getSourceState, inferKindFromInput, mapToBackendSourceType, type SourceKind } from './sourceMeta';
 import { getHttpStatus, getServerErrorMessage } from '@/lib/apiError';
 
@@ -110,18 +111,21 @@ export function useSessionSources(sessionId: string | null): PagedSources {
     initialPageParam: 0,
     getNextPageParam: nextOffset(SOURCES_PAGE_SIZE),
     enabled,
+    refetchInterval: pollWhileIngesting,
   });
   return usePagedSources(query, enabled);
 }
 
 /** Every source id in the open session: one light request, so the map's scope and the count are whole. */
 export function useSessionSourceIds(sessionId: string | null) {
-  const { data } = useQuery({
+  const enabled = Boolean(sessionId);
+  const { data, isLoading } = useQuery({
     queryKey: ['session-sources', sessionId, 'ids'],
     queryFn: () => sessionsApi.getSessionSourceIds(sessionId!),
-    enabled: Boolean(sessionId),
+    enabled,
   });
-  return useMemo(() => new Set<string>(Array.isArray(data) ? data : []), [data]);
+  const ids = useMemo(() => new Set<string>(Array.isArray(data) ? data : []), [data]);
+  return { ids, isLoading: enabled && isLoading };
 }
 
 /** A cached source list without one source: pages of sources (infinite or not), or a list of ids. */
@@ -377,35 +381,7 @@ export function useRebuildRelations() {
 
 // ── Ingestion ──────────────────────────────────────────────────────────────
 
-interface PendingSourceBase {
-  tempId: string;
-  kind: SourceKind;
-  title: string;
-  /** A link, or for a file its name. */
-  input: string;
-  /** A PDF, Word, text or Markdown file to upload; kept so a failed upload can be retried. */
-  file?: File;
-  /** The session this ingest belongs to (null when starting a new session or library-only). */
-  targetSessionId?: string | null;
-}
-
-/** An optimistic row: ingesting → ready (then removed) | failed → ingesting again on retry. */
-export type PendingSource = PendingSourceBase &
-  (
-    | {
-        status: 'ingesting';
-        /** The request reads and indexes in one go, so the switch to 'indexing' is timed, not reported. */
-        phase: 'reading' | 'indexing';
-        /** Which try this is, so a timer left over from an earlier one can't touch it. */
-        attempt?: number;
-      }
-    | { status: 'ready'; chunkCount: number }
-    | { status: 'failed'; error: string }
-  );
-
-function ingestBase({ tempId, kind, title, input, file, targetSessionId }: PendingSource): PendingSourceBase {
-  return { tempId, kind, title, input, file, targetSessionId };
-}
+export type { PendingSource } from './pendingIngest';
 
 /** How each ingest phase reads in the UI. */
 export const INGEST_PHASE_COPY = {
@@ -428,7 +404,7 @@ function createTempId(): string {
 }
 
 /** Creates the source: uploads its file, or sends its link. With a session id, it joins that session. */
-async function sendSource(item: PendingSourceBase, sessionId: string | null): Promise<Source> {
+async function sendSource(item: PendingSource, sessionId: string | null): Promise<Source> {
   if (item.file) {
     // The server reads the file and picks the title from it
     return sessionId ? sessionsApi.uploadSource(sessionId, item.file) : sourcesApi.uploadSource(item.file);
@@ -453,16 +429,13 @@ function describeIngestError(err: unknown): string {
  */
 export function useSourceIngest(sessionId: string | null, ensureSession?: (title: string) => Promise<string>) {
   const queryClient = useQueryClient();
-  const [pending, setPending] = useState<PendingSource[]>([]);
+  const [pending, dispatch] = useReducer(pendingIngestReducer, [] as PendingSource[]);
 
   const run = useCallback(
-    async (item: PendingSource & { status: 'ingesting' }) => {
+    async (item: IngestingSource) => {
+      const attempt = item.attempt ?? 0;
       setTimeout(() => {
-        setPending((prev) =>
-          prev.map((p) =>
-            p.tempId === item.tempId && p.status === 'ingesting' && p.attempt === item.attempt ? { ...p, phase: 'indexing' } : p
-          )
-        );
+        dispatch({ type: 'indexing', tempId: item.tempId, attempt });
       }, READING_MS);
       try {
         if (item.file && item.file.size > MAX_UPLOAD_MB * 1024 * 1024) {
@@ -475,9 +448,7 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
               ? await ensureSession('New Session')
               : null;
         if (targetId && item.targetSessionId !== targetId) {
-          setPending((prev) =>
-            prev.map((p) => (p.tempId === item.tempId ? { ...p, targetSessionId: targetId } : p))
-          );
+          dispatch({ type: 'bind_session', tempId: item.tempId, attempt, targetSessionId: targetId });
         }
         const created = await sendSource(item, targetId);
 
@@ -486,28 +457,34 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
         }
         if (getSourceState(created) === 'ingesting') {
           // Another request is already ingesting this URL; the library row tracks that one, so this row can go
-          setPending((prev) => prev.filter((p) => p.tempId !== item.tempId));
+          dispatch({ type: 'drop', tempId: item.tempId, attempt });
         } else {
           const chunkCount = created.chunk_count || Number(created.metadata?.chunk_count) || 1;
-          setPending((prev) =>
-            prev.map((p) =>
-              p.tempId === item.tempId ? { ...ingestBase(p), status: 'ready', chunkCount, title: created.title || p.title } : p
-            )
-          );
-          setTimeout(() => setPending((prev) => prev.filter((p) => !(p.tempId === item.tempId && p.status === 'ready'))), READY_LINGER_MS);
+          dispatch({
+            type: 'ready',
+            tempId: item.tempId,
+            attempt,
+            chunkCount,
+            title: created.title || item.title,
+          });
+          setTimeout(() => dispatch({ type: 'clear_ready', tempId: item.tempId }), READY_LINGER_MS);
         }
         void queryClient.invalidateQueries({ queryKey: ['sources'] });
         void queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
         void queryClient.invalidateQueries({ queryKey: ['curiosity'] });
+        // Graph / MindMap extraction runs asynchronously after passages are indexed;
+        // refresh once more shortly after so newly extracted entities appear automatically.
+        setTimeout(() => {
+          void queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
+          void queryClient.invalidateQueries({ queryKey: ['curiosity'] });
+        }, 4000);
         if (targetId) {
           void queryClient.invalidateQueries({ queryKey: ['session-sources', targetId] });
           void queryClient.invalidateQueries({ queryKey: ['sessions'] });
         }
       } catch (err) {
         if (getHttpStatus(err) === 429) rateLimitManager.notify(err);
-        setPending((prev) =>
-          prev.map((p) => (p.tempId === item.tempId ? { ...ingestBase(p), status: 'failed', error: describeIngestError(err) } : p))
-        );
+        dispatch({ type: 'failed', tempId: item.tempId, attempt, error: describeIngestError(err) });
       }
     },
     [ensureSession, queryClient]
@@ -517,7 +494,7 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
     (fallbackKind: SourceKind, input: string, file?: File, options?: { forceNewSession?: boolean }) => {
       const trimmed = input.trim();
       if (!trimmed) return;
-      const item: PendingSource & { status: 'ingesting' } = {
+      const item: IngestingSource = {
         tempId: createTempId(),
         kind: inferKindFromInput(trimmed, fallbackKind),
         title: normalizeSourceTitle(trimmed, trimmed),
@@ -528,7 +505,7 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
         phase: 'reading',
         attempt: 1,
       };
-      setPending((prev) => [item, ...prev]);
+      dispatch({ type: 'start', item });
       void run(item);
     },
     [run, sessionId]
@@ -538,20 +515,26 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
     (tempId: string) => {
       const item = pending.find((p) => p.tempId === tempId);
       if (item?.status !== 'failed') return;
-      const next: PendingSource & { status: 'ingesting' } = {
-        ...ingestBase(item),
+      const { tempId: id, kind, title, input, file, targetSessionId } = item;
+      const next: IngestingSource = {
+        tempId: id,
+        kind,
+        title,
+        input,
+        file,
+        targetSessionId,
         status: 'ingesting',
         phase: 'reading',
         attempt: Date.now(),
       };
-      setPending((prev) => prev.map((p) => (p.tempId === tempId ? next : p)));
+      dispatch({ type: 'retry', item: next });
       void run(next);
     },
     [pending, run]
   );
 
   const dismiss = useCallback((tempId: string) => {
-    setPending((prev) => prev.filter((p) => p.tempId !== tempId));
+    dispatch({ type: 'dismiss', tempId });
   }, []);
 
   return { pending, ingest, retry, dismiss };

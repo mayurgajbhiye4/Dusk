@@ -45,6 +45,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         yield
     finally:
+        from app.services.source_service import finish_background_work
+
+        await finish_background_work()
         await engine.dispose()
         logger.info("Shutting down AI Research Workspace")
 

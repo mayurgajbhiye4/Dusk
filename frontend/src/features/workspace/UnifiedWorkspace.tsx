@@ -2,13 +2,14 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { LayoutGrid, Maximize2, Plus, X } from 'lucide-react';
+import { LayoutGrid, Loader2, Maximize2, Plus, X } from 'lucide-react';
 import type { ChatMessage } from '@/api/chat';
 import { sessionsApi, type Session } from '@/api/sessions';
 import type { Source } from '@/api/sources';
@@ -27,7 +28,9 @@ import { BarDivider, FLOATING_BAR, FLOATING_HEADER_SPLIT, IconButton } from './F
 import GraphCanvas from './canvas/GraphCanvas';
 import MapSketch from './canvas/MapSketch';
 import { ALL_RELATIONS, nextCompare, type MapScope, type RelationFilter } from './canvas/graphView';
-import SourcesDock, { LIBRARY_SEARCH_ID, type EntityFocus, type LibraryAddState } from './canvas/SourcesDock';
+import SourcesDock, { LIBRARY_SEARCH_ID, type EntityFocus } from './canvas/SourcesDock';
+import { IDLE_LIBRARY_ADD, libraryAddReducer, type LibraryAddState } from './libraryAdd';
+import { failedIngestPending, libraryDockPending, sessionPendingRows } from './pendingIngest';
 import CopilotChat, { type ComposerDraft } from './copilot/CopilotChat';
 import { useResearchChat } from './copilot/useResearchChat';
 import { type WindowId } from './floatingWindows';
@@ -37,13 +40,23 @@ import SessionsBrowser from './SessionsBrowser';
 import PipelineStrip from './PipelineStrip';
 import WorkspaceBackdrop from './WorkspaceBackdrop';
 import { useSceneRotation, useSceneTransition, useSessionsBrowserScene } from './workspaceScenes';
-import { CONTENT_TOP, EDGE, SOURCES_WIDTH } from './workspaceLayout';
+import {
+  CONTENT_TOP,
+  DOCKED_QUERY,
+  EDGE,
+  SOURCES_COMPACT_MAX_WIDTH,
+  SOURCES_MAX_WIDTH,
+  SOURCES_MIN_WIDTH,
+  SOURCES_WIDTH,
+  clampSourcesWidth,
+} from './workspaceLayout';
+import SidebarResizeHandle from './SidebarResizeHandle';
 import SessionFlow, { type MobileWorkspaceTab, type StudioMode } from './flow/SessionFlow';
 import UniversalSearch from './search/UniversalSearch';
 import { pickScopeSource, type SearchRow } from './search/searchRows';
 import type { FlowRow } from './flow/FlowSources';
 import { getSourceKind, getSourceTitle, KIND_META } from './sourceMeta';
-import type { SessionsList } from './useSessionsList';
+import { useSessionsList } from './useSessionsList';
 import {
   useKnowledgeGraph,
   useMediaQuery,
@@ -60,7 +73,6 @@ type SessionRef = { id: string; title: string };
 
 interface UnifiedWorkspaceProps {
   sessionId: string | null;
-  sessionsList: SessionsList;
   onOpenSession: (session: SessionRef) => void;
   onNewConversation: () => void;
   onSessionDeleted: (sessionId: string) => void;
@@ -72,8 +84,6 @@ const SOURCES_COLLAPSED_KEY = 'scout_ws_sources_collapsed';
 const STUDIO_MODE_KEY = 'scout_ws_studio_mode';
 const STUDIO_COLLAPSED_KEY = 'scout_ws_studio_collapsed';
 const STUDIO_EXPANDED_KEY = 'scout_ws_studio_expanded';
-// The library overlay window, where there's no sources column for it to cover (below 1024px)
-const LEFT_PANEL_WIDTH = 340;
 const INTRO_MS = 1000;
 
 const windowDomId = (id: WindowId) => `ws-window-${id}`;
@@ -253,16 +263,15 @@ function buildFlowRows(
       conceptCount: entityCountBySource.get(s.id) ?? 0,
     }));
   // A finished one stays until the session's list has it, so the row doesn't blink out in between.
-  // Failed extractions aren't shown in Sources (their error & retry stay in the chat ingest status).
+  // Failed rows stay too: their error, retry, and dismiss live on the row (and again above the composer).
   // Newest first, like the list, so they sit above the pages still to load
-  const inFlight = pending
-    .filter(
-      (p) =>
-        (p.targetSessionId ?? null) === sessionId &&
-        p.status !== 'failed' &&
-        (p.status !== 'ready' || !added.some((s) => s.title === p.title))
-    )
-    .map((p) => ({ id: `pending:${p.tempId}`, kind: p.kind, title: p.title, origin: '', pending: p }));
+  const inFlight = sessionPendingRows(pending, sessionId, new Set(added.map((s) => s.title))).map((p) => ({
+    id: `pending:${p.tempId}`,
+    kind: p.kind,
+    title: p.title,
+    origin: '',
+    pending: p,
+  }));
   return [...inFlight, ...added];
 }
 
@@ -310,13 +319,13 @@ function boardEmptyMessage(mapping: boolean, ingestCopy: string, hasSources: boo
   return hasSources ? "These sources aren't mapped yet." : 'Paste a link or add a source to map its concepts.';
 }
 
-function getLibraryWindowStyle(floating: boolean, roomForAll: boolean, intro?: CSSProperties): CSSProperties {
+function getLibraryWindowStyle(floating: boolean, width: number, intro?: CSSProperties): CSSProperties {
   if (!floating) return SHEET_INSET;
   return {
     left: EDGE,
     top: CONTENT_TOP,
     bottom: EDGE,
-    width: roomForAll ? SOURCES_WIDTH : LEFT_PANEL_WIDTH,
+    width,
     maxWidth: `calc(100% - ${EDGE * 2}px)`,
     ...intro,
   };
@@ -426,10 +435,15 @@ function handleWorkspaceKeyDown(e: KeyboardEvent, opts: WorkspaceShortcutOptions
 
 function useSidebarPrefs(closeLibrary: () => void) {
   const [sourcesCollapsed, setSourcesCollapsed] = useState<boolean>(() => readBoolPref(SOURCES_COLLAPSED_KEY, false));
+  const [sourcesWidth, setSourcesWidthState] = useState<number>(SOURCES_WIDTH);
   const [studioMode, setStudioMode] = useState<StudioMode>(readStudioMode);
 
   useEffect(() => writePref(SOURCES_COLLAPSED_KEY, String(sourcesCollapsed)), [sourcesCollapsed]);
   useEffect(() => writePref(STUDIO_MODE_KEY, studioMode), [studioMode]);
+
+  const setSourcesWidth = useCallback((width: number) => {
+    setSourcesWidthState(clampSourcesWidth(width));
+  }, []);
 
   const toggleSourcesCollapsed = useCallback(() => {
     setSourcesCollapsed((prev) => {
@@ -462,7 +476,9 @@ function useSidebarPrefs(closeLibrary: () => void) {
 
   return {
     sourcesCollapsed,
+    sourcesWidth,
     studioMode,
+    setSourcesWidth,
     toggleSourcesCollapsed,
     toggleStudioCollapsed,
     toggleStudioExpanded,
@@ -482,7 +498,6 @@ function useIntroTiming() {
 }
 
 function useWorkspaceWindows() {
-  const roomForAll = useMediaQuery('(min-width: 1024px)');
   const floating = useMediaQuery('(min-width: 768px)');
   const [libraryOpen, setLibraryOpen] = useState(false);
 
@@ -500,7 +515,6 @@ function useWorkspaceWindows() {
   }, []);
 
   return {
-    roomForAll,
     floating,
     libraryOpen,
     openLibrary,
@@ -538,19 +552,26 @@ function useSessionCreation(sessionId: string | null, onOpenSession: (session: S
 function useLibraryAdd(sessionId: string | null, ensureSession: (title: string) => Promise<string>) {
   const queryClient = useQueryClient();
   // Adding a source from your library: to the open session, or to a new one started for it, like a dropped link
-  const [libraryAdd, setLibraryAdd] = useState<LibraryAddState>({ status: 'idle' });
+  const [libraryAdd, dispatchLibraryAdd] = useReducer(libraryAddReducer, IDLE_LIBRARY_ADD);
+  const libraryRequest = useRef(0);
   const addFromLibrary = useCallback(
     async (source: Source) => {
-      setLibraryAdd({ status: 'adding', sourceId: source.id });
+      libraryRequest.current += 1;
+      const requestId = libraryRequest.current;
+      dispatchLibraryAdd({ type: 'start', sourceId: source.id, requestId });
       try {
         const target = sessionId ?? (await ensureSession('New Session'));
         await sessionsApi.addLibrarySource(target, source.id);
         // The card keeps "Adding…" until the session's list has it, so it goes straight to "In this session"
         await queryClient.invalidateQueries({ queryKey: ['session-sources', target] });
         void queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        setLibraryAdd({ status: 'idle' });
+        dispatchLibraryAdd({ type: 'done', requestId });
       } catch {
-        setLibraryAdd({ status: 'error', sourceId: source.id, message: "Couldn't add it to this session. Try again." });
+        dispatchLibraryAdd({
+          type: 'fail',
+          requestId,
+          message: "Couldn't add it to this session. Try again.",
+        });
       }
     },
     [ensureSession, queryClient, sessionId]
@@ -748,12 +769,11 @@ function useWorkspaceShortcuts(opts: WorkspaceShortcutOptions) {
  */
 export default function UnifiedWorkspace({
   sessionId,
-  sessionsList,
   onOpenSession,
   onNewConversation,
   onSessionDeleted,
 }: Readonly<UnifiedWorkspaceProps>) {
-  const { isAuthenticated, user, logout } = useAuth();
+  const { isAuthenticated, isLoading: isAuthLoading, user, logout } = useAuth();
   const windows = useWorkspaceWindows();
   const sidebar = useSidebarPrefs(windows.closeLibrary);
   const intro = useIntroTiming();
@@ -775,9 +795,12 @@ export default function UnifiedWorkspace({
   }, [sessionId]);
 
   // ── Data ──
-  const knowledge = useKnowledgeGraph(isAuthenticated);
+  // Only fetch the sessions list when the Sessions Browser is open, and only fetch the knowledge graph
+  // when the 3-panel session workspace is visible, so neither competes on initial load of the other view.
+  const sessionsList = useSessionsList(isAuthenticated && browserOpen);
+  const knowledge = useKnowledgeGraph(isAuthenticated && !browserOpen);
   const relations = useRebuildRelations();
-  const sessionSourceIds = useSessionSourceIds(sessionId);
+  const { ids: sessionSourceIds, isLoading: isLoadingSessionSourceIds } = useSessionSourceIds(sessionId);
   const sessionSources = useSessionSources(isAuthenticated ? sessionId : null);
   const ensureSession = useSessionCreation(sessionId, onOpenSession);
   const ingest = useSourceIngest(sessionId, ensureSession);
@@ -797,8 +820,9 @@ export default function UnifiedWorkspace({
 
   const selection = useWorkspaceSelection(isAuthenticated, sessionId, sessionSourceIds, chat.messages, knowledge.graph);
 
-  // Only in-flight ingests show in the library dock; finished ones are in the list, failed ones stay in chat ingest status
-  const dockPending = useMemo(() => ingest.pending.filter((p) => p.status === 'ingesting'), [ingest.pending]);
+  // In-flight rows, and failures, stay in the library dock. A phone sheet covers the chat, so the error has to be here too.
+  const dockPending = useMemo(() => libraryDockPending(ingest.pending), [ingest.pending]);
+  const chatIngest = useMemo(() => failedIngestPending(ingest.pending), [ingest.pending]);
   const entityCountBySource = useMemo(() => buildEntityCountBySource(knowledge.graph), [knowledge.graph]);
   // Concepts named in an answer, matched to the knowledge map by name so the answer can show them there
   const conceptsByLabel = useMemo(() => buildConceptsByLabel(knowledge.graph), [knowledge.graph]);
@@ -974,7 +998,7 @@ export default function UnifiedWorkspace({
       sourceCount={totalSources}
       promptBox={promptBox}
       addSource={addSource}
-      ingest={{ items: [], onRetry: ingest.retry, onDismiss: ingest.dismiss }}
+      ingest={{ items: chatIngest, onRetry: ingest.retry, onDismiss: ingest.dismiss }}
       draft={draft}
       entityFocus={selection.selectedEntity}
       onClearConcept={() => selection.setSelectedEntity(null)}
@@ -1020,7 +1044,7 @@ export default function UnifiedWorkspace({
                 graph={knowledge.graph}
                 sourcesById={selection.sourcesById}
                 isAuthenticated={isAuthenticated}
-                isLoading={knowledge.isLoading}
+                isLoading={knowledge.isLoading || (Boolean(sessionId) && isLoadingSessionSourceIds)}
                 isError={knowledge.isError}
                 isFetching={knowledge.isFetching}
                 onRetry={() => knowledge.refetch()}
@@ -1081,6 +1105,8 @@ export default function UnifiedWorkspace({
             onToggleStudioExpand={sidebar.toggleStudioExpanded}
             sourcesCollapsed={sidebar.sourcesCollapsed}
             onToggleSourcesCollapse={sidebar.toggleSourcesCollapsed}
+            sourcesWidth={sidebar.sourcesWidth}
+            onResizeSources={sidebar.setSourcesWidth}
             onExpandToSources={sidebar.expandToSources}
             selectedSourceId={selection.selectedSourceId}
             comparedIds={selection.comparedIds}
@@ -1101,6 +1127,7 @@ export default function UnifiedWorkspace({
 
       <WorkspaceHeader
         isAuthenticated={isAuthenticated}
+        isAuthLoading={isAuthLoading}
         floating={windows.floating}
         tabs={tabs}
         sessionId={sessionId}
@@ -1117,7 +1144,8 @@ export default function UnifiedWorkspace({
 
       <WorkspaceOverlays
         floating={windows.floating}
-        roomForAll={windows.roomForAll}
+        sourcesWidth={sidebar.sourcesWidth}
+        onResizeSources={sidebar.setSourcesWidth}
         libraryOpen={windows.libraryOpen}
         isAuthenticated={isAuthenticated}
         dockPending={dockPending}
@@ -1215,6 +1243,7 @@ function BoardActivityPill({
 
 function WorkspaceHeader({
   isAuthenticated,
+  isAuthLoading,
   floating,
   tabs,
   sessionId,
@@ -1229,6 +1258,7 @@ function WorkspaceHeader({
   onLogout,
 }: Readonly<{
   isAuthenticated: boolean;
+  isAuthLoading: boolean;
   floating: boolean;
   tabs: SessionTab[];
   sessionId: string | null;
@@ -1302,10 +1332,15 @@ function WorkspaceHeader({
           <LogoutConfirmPopover user={user} onLogout={onLogout} side="bottom" align="end" sideOffset={10}>
             <button
               type="button"
-              aria-label="Account"
+              aria-label={isAuthLoading && !user ? 'Loading account' : 'Account'}
+              aria-busy={isAuthLoading && !user ? true : undefined}
               className="ui-press grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--ws-card-hover)] text-[13px] font-medium text-[var(--ws-ink)] ring-1 ring-[var(--ws-line)] hover:ring-[var(--ws-line-strong)] cursor-pointer"
             >
-              {user?.name?.charAt(0).toUpperCase() || 'U'}
+              {isAuthLoading && !user ? (
+                <Loader2 size={14} className="animate-spin text-[var(--ws-accent)]" aria-hidden />
+              ) : (
+                user?.name?.charAt(0).toUpperCase() || 'U'
+              )}
             </button>
           </LogoutConfirmPopover>
         )}
@@ -1316,7 +1351,8 @@ function WorkspaceHeader({
 
 function WorkspaceOverlays({
   floating,
-  roomForAll,
+  sourcesWidth,
+  onResizeSources,
   libraryOpen,
   isAuthenticated,
   dockPending,
@@ -1339,7 +1375,8 @@ function WorkspaceOverlays({
   onAddFromLibrary,
 }: Readonly<{
   floating: boolean;
-  roomForAll: boolean;
+  sourcesWidth: number;
+  onResizeSources: (width: number) => void;
   libraryOpen: boolean;
   isAuthenticated: boolean;
   dockPending: PendingSource[];
@@ -1361,6 +1398,10 @@ function WorkspaceOverlays({
   onCloseLibrary: () => void;
   onAddFromLibrary: (source: Source) => Promise<void>;
 }>) {
+  const roomy = useMediaQuery(DOCKED_QUERY);
+  const maxSourcesWidth = roomy ? SOURCES_MAX_WIDTH : SOURCES_COMPACT_MAX_WIDTH;
+  const libraryWidth = clampSourcesWidth(sourcesWidth, maxSourcesWidth);
+
   return (
     <>
       {/* On narrow screens the library opens as a sheet over a scrim; tapping the scrim folds it away */}
@@ -1383,29 +1424,44 @@ function WorkspaceOverlays({
         origin="origin-top-left"
         asSheet={!floating}
         className="absolute z-20"
-        style={getLibraryWindowStyle(floating, roomForAll, libraryIntro)}
+        style={getLibraryWindowStyle(floating, libraryWidth, libraryIntro)}
+        resizeHandle={
+          floating ? (
+            <SidebarResizeHandle
+              width={libraryWidth}
+              minWidth={SOURCES_MIN_WIDTH}
+              maxWidth={maxSourcesWidth}
+              defaultWidth={SOURCES_WIDTH}
+              label="Resize library sidebar"
+              className="-right-[7px]"
+              onResize={onResizeSources}
+            />
+          ) : undefined
+        }
       >
-        <SourcesDock
-          isAuthenticated={isAuthenticated}
-          onSignIn={openAuthDialog}
-          pending={dockPending}
-          sessionSourceIds={sessionSourceIds}
-          entityCountBySource={entityCountBySource}
-          hoveredSourceId={hoveredSourceId}
-          selectedSourceId={selectedSourceId}
-          onHoverSource={onHoverSource}
-          onSelectSource={onSelectSource}
-          focusEntity={selectedEntity}
-          focusSourceIds={focusSourceIds}
-          onClearEntity={onClearEntity}
-          onAskAboutSource={onAskAboutSource}
-          addSource={addSource}
-          onRetryPending={onRetryPending}
-          onDismissPending={onDismissPending}
-          onMinimize={onCloseLibrary}
-          onAddToSession={onAddFromLibrary}
-          libraryAdd={libraryAdd}
-        />
+        {libraryOpen && (
+          <SourcesDock
+            isAuthenticated={isAuthenticated}
+            onSignIn={openAuthDialog}
+            pending={dockPending}
+            sessionSourceIds={sessionSourceIds}
+            entityCountBySource={entityCountBySource}
+            hoveredSourceId={hoveredSourceId}
+            selectedSourceId={selectedSourceId}
+            onHoverSource={onHoverSource}
+            onSelectSource={onSelectSource}
+            focusEntity={selectedEntity}
+            focusSourceIds={focusSourceIds}
+            onClearEntity={onClearEntity}
+            onAskAboutSource={onAskAboutSource}
+            addSource={addSource}
+            onRetryPending={onRetryPending}
+            onDismissPending={onDismissPending}
+            onMinimize={onCloseLibrary}
+            onAddToSession={onAddFromLibrary}
+            libraryAdd={libraryAdd}
+          />
+        )}
       </FloatingWindow>
     </>
   );
@@ -1475,6 +1531,7 @@ function FloatingWindow({
   asSheet = false,
   className,
   style,
+  resizeHandle,
   children,
 }: Readonly<{
   id: string;
@@ -1485,13 +1542,17 @@ function FloatingWindow({
   asSheet?: boolean;
   className?: string;
   style?: CSSProperties;
+  resizeHandle?: ReactNode;
   children: ReactNode;
 }>) {
   const containerClass = cn('pointer-events-auto relative min-h-0', !shown && 'hidden', className);
   const content = (
-    <div className={cn('h-full overflow-hidden rounded-3xl border border-[var(--ws-line)] glass', asSheet ? 'ui-in-sheet' : ['ui-in-window', origin])}>
-      {children}
-    </div>
+    <>
+      <div className={cn('h-full overflow-hidden rounded-3xl border border-[var(--ws-line)] glass', asSheet ? 'ui-in-sheet' : ['ui-in-window', origin])}>
+        {children}
+      </div>
+      {resizeHandle}
+    </>
   );
   if (label) {
     return (

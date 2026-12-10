@@ -130,6 +130,7 @@ To run the apps outside Docker, start only the databases with `docker compose up
 # Backend (Python 3.12+)
 cd backend
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install "torch>=2.13.0" --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 alembic upgrade head
 uvicorn app.main:app --reload --port 8000
