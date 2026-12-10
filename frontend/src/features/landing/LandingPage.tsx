@@ -3,7 +3,6 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import UnifiedWorkspace from '@/features/workspace/UnifiedWorkspace';
-import { useSessionsList } from '@/features/workspace/useSessionsList';
 import { useAuth } from '@/features/auth/useAuth';
 import { openAuthDialog } from '@/features/auth/authEvents';
 import MarketingPage from '@/features/marketing/MarketingPage';
@@ -18,7 +17,6 @@ export default function LandingPage() {
   const queryClient = useQueryClient();
   const { isAuthenticated } = useAuth();
 
-  const sessionsList = useSessionsList(isAuthenticated);
   const activeSessionId = routeSessionId ?? null;
 
   const openSession = (session: { id: string; title: string }) => {
@@ -56,7 +54,6 @@ export default function LandingPage() {
         {isAuthenticated ? (
           <UnifiedWorkspace
             sessionId={activeSessionId}
-            sessionsList={sessionsList}
             onOpenSession={openSession}
             onNewConversation={newResearch}
             onSessionDeleted={handleSessionDeleted}

@@ -36,7 +36,9 @@ jobs:
           cache: 'pip'
 
       - name: Install dependencies
-        run: pip install -r backend/requirements.txt
+        run: |
+          pip install "torch>=2.13.0" --index-url https://download.pytorch.org/whl/cpu
+          pip install -r backend/requirements.txt
 
       - name: Lint
         run: ruff check backend/

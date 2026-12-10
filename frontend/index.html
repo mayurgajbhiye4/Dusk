@@ -16,7 +16,28 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600&display=swap" rel="stylesheet" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div
+        role="status"
+        aria-label="Loading Dusk"
+        style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0a0806;color:#a1a1aa;font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px;"
+      >
+        <div style="display:inline-flex;align-items:center;gap:10px;padding:10px 18px;border-radius:9999px;background:rgba(17,17,20,0.82);border:1px solid rgba(255,255,255,0.11);">
+          <span
+            aria-hidden="true"
+            id="dusk-boot-spinner"
+            style="width:15px;height:15px;border-radius:9999px;border:2px solid rgba(217,119,87,0.25);border-top-color:#d97757;animation:dusk-boot-spin 0.75s linear infinite;"
+          ></span>
+          <span>Loading workspace…</span>
+        </div>
+        <style>
+          @keyframes dusk-boot-spin { to { transform: rotate(360deg); } }
+          @media (prefers-reduced-motion: reduce) {
+            #dusk-boot-spinner { animation: none; opacity: 0.85; }
+          }
+        </style>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

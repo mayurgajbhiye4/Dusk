@@ -34,6 +34,9 @@ from app.utils.text_security import UnsafeURLError, ensure_public_url
 
 logger = get_logger(__name__)
 
+# Strong references to fire-and-forget background tasks so the event loop doesn't GC them mid-flight
+_background_tasks: set[asyncio.Task] = set()
+
 EMBEDDING_UNAVAILABLE_ERROR = (
     "Ingestion failed: the embedding model is unavailable. Try again in a moment."
 )
@@ -67,6 +70,17 @@ _YOUTUBE_SHORT_DOMAIN = "youtu.be"
 _GITHUB_DOMAIN = "github.com"
 
 
+def _is_github_repo_url(url: str) -> bool:
+    """True only for github.com itself, not docs.github.com or other subdomains."""
+    host = urlparse(url).netloc.lower()
+    if "@" in host:
+        host = host.rsplit("@", 1)[-1]
+    host = host.removeprefix("www.")
+    if ":" in host and not host.startswith("["):
+        host = host.split(":", 1)[0]
+    return host == _GITHUB_DOMAIN
+
+
 def source_kind_expr():
     """SQL for a source's library kind, so the server can filter and count by it."""
     uri = func.lower(func.coalesce(Source.canonical_uri, ""))
@@ -80,7 +94,16 @@ def source_kind_expr():
             ),
             "youtube",
         ),
-        (or_(Source.source_type == SourceType.github, uri.contains(_GITHUB_DOMAIN)), "github"),
+        (
+            or_(
+                Source.source_type == SourceType.github,
+                uri.like("%://github.com/%"),
+                uri.like("%://github.com"),
+                uri.like("%://www.github.com/%"),
+                uri.like("%://www.github.com"),
+            ),
+            "github",
+        ),
         (
             or_(Source.source_type == SourceType.pdf, uri.endswith(".pdf"), title.endswith(".pdf")),
             "pdf",
@@ -180,15 +203,23 @@ async def _try_extract_youtube(
         return "", fallback_title, YOUTUBE_EXTRACTION_ERROR
 
 
-async def _try_extract_github(url: str, fallback_title: str | None) -> tuple[str, str | None]:
+async def _try_extract_github(
+    url: str, fallback_title: str | None
+) -> tuple[str, str | None, str | None]:
+    """Returns (text, title, error). A GitHub URL is not scraped as a web page when this fails."""
     try:
         from app.services.extractors.github_repo import GitHubRepoExtractor
 
         gh_res = await GitHubRepoExtractor().extract(url)
-        return gh_res.get("text", ""), gh_res.get("metadata", {}).get("repo") or fallback_title
+        meta = gh_res.get("metadata") or {}
+        text = (gh_res.get("text") or "").strip()
+        title = meta.get("repo") or fallback_title
+        if text:
+            return text, title, None
+        return "", title, meta.get("error") or "Couldn't read this GitHub repository."
     except Exception as gh_err:
-        logger.warning(f"GitHub extraction failed, falling back to web: {gh_err}")
-        return "", fallback_title
+        logger.warning(f"GitHub extraction failed: {gh_err}")
+        return "", fallback_title, "Couldn't read this GitHub repository."
 
 
 async def _extract_from_url(source: Source) -> tuple[str, str | None, str | None]:
@@ -205,17 +236,17 @@ async def _extract_from_url(source: Source) -> tuple[str, str | None, str | None
         if _YOUTUBE_DOMAIN in url_lower or _YOUTUBE_SHORT_DOMAIN in url_lower:
             # YouTube pages don't contain transcripts in raw HTML; don't fall back to scraping page chrome.
             return await _try_extract_youtube(url, title)
-        if _GITHUB_DOMAIN in url_lower:
-            text, title = await _try_extract_github(url, title)
+        if _is_github_repo_url(url):
+            # Don't index the failure sentence, and don't scrape the GitHub HTML shell as a web page.
+            return await _try_extract_github(url, title)
 
-        if not text:
-            extract_res = await extract_url(url)
-            text = extract_res.get("text", "")
-            meta = extract_res.get("metadata", {})
-            title = meta.get("title") or title
-            detected = _FORMAT_TYPES.get(meta.get("format", ""))
-            if detected and source.source_type in _DOCUMENT_TYPES:
-                source.source_type = detected
+        extract_res = await extract_url(url)
+        text = extract_res.get("text", "")
+        meta = extract_res.get("metadata", {})
+        title = meta.get("title") or title
+        detected = _FORMAT_TYPES.get(meta.get("format", ""))
+        if detected and source.source_type in _DOCUMENT_TYPES:
+            source.source_type = detected
 
     except ExtractionError as extract_err:
         logger.info("Source content can't be extracted", reason=str(extract_err), url=url)
@@ -310,6 +341,13 @@ async def ingest_source(db: AsyncSession, source: Source) -> Source:
     if not chunks:
         chunks = [extracted_text[:2000]]
 
+    logger.info(
+        "Embedding source chunks",
+        source_id=str(source.id),
+        chars=len(extracted_text),
+        chunk_count=len(chunks),
+    )
+
     # 3. Generate Vector Embeddings. Without real ones nothing is saved: the source fails and can be retried.
     try:
         embeddings = await generate_embeddings(chunks, user_id=str(source.user_id))
@@ -346,7 +384,26 @@ async def ingest_source(db: AsyncSession, source: Source) -> Source:
         chunk_count=len(chunks),
     )
 
-    # 5. Extract into Universal Neo4j Knowledge Graph (non-blocking)
+    # 5. Extract into Universal Neo4j Knowledge Graph / MindMap asynchronously in the background
+    #    so the ingest response returns immediately once passages are indexed.
+    _schedule_graph_extraction(
+        text=extracted_text[:2500],
+        source_id=str(source.id),
+        source_title=source.title,
+        user_id=str(source.user_id),
+    )
+
+    return source
+
+
+async def _run_graph_extraction_background(
+    *,
+    text: str,
+    source_id: str,
+    source_title: str,
+    user_id: str,
+) -> None:
+    """Background task: extracts entities/relationships into Neo4j for the Knowledge Graph & MindMap."""
     try:
         from app.graph.engine import graph_engine
         from app.memory.store import invalidate_prompts_cache
@@ -354,16 +411,48 @@ async def ingest_source(db: AsyncSession, source: Source) -> Source:
         if graph_engine and graph_engine.driver:
             await asyncio.to_thread(
                 graph_engine.extract_graph_from_text,
-                text=extracted_text[:2500],
-                source_id=str(source.id),
-                source_title=source.title,
-                user_id=str(source.user_id),
+                text=text,
+                source_id=source_id,
+                source_title=source_title,
+                user_id=user_id,
             )
-            invalidate_prompts_cache(str(source.user_id))
+            invalidate_prompts_cache(user_id)
+            logger.info(
+                "Background graph extraction complete",
+                source_id=source_id,
+            )
     except Exception as graph_err:
-        logger.debug(f"Non-critical graph extraction error: {graph_err}")
+        logger.debug(
+            "Non-critical background graph extraction error",
+            source_id=source_id,
+            error=str(graph_err),
+        )
 
-    return source
+
+async def finish_background_work() -> None:
+    """Waits out graph extraction started during ingestion so shutdown doesn't drop it."""
+    if _background_tasks:
+        await asyncio.gather(*list(_background_tasks), return_exceptions=True)
+
+
+def _schedule_graph_extraction(
+    *,
+    text: str,
+    source_id: str,
+    source_title: str,
+    user_id: str,
+) -> None:
+    """Fire-and-forget wrapper that keeps a strong task reference until completion."""
+    task = asyncio.create_task(
+        _run_graph_extraction_background(
+            text=text,
+            source_id=source_id,
+            source_title=source_title,
+            user_id=user_id,
+        )
+    )
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 async def run_ingestion(db: AsyncSession, source: Source) -> Source:
@@ -439,7 +528,7 @@ def _infer_type(url: str | None, given: SourceType | None) -> SourceType:
         return SourceType.docx
     if _YOUTUBE_DOMAIN in u or _YOUTUBE_SHORT_DOMAIN in u:
         return SourceType.youtube
-    if _GITHUB_DOMAIN in u:
+    if _is_github_repo_url(url or ""):
         return SourceType.github
     return given or SourceType.website
 

@@ -11,12 +11,17 @@ import {
   PANEL_HEADER,
   PANEL_HEADER_HEIGHT,
   PANEL_TITLE,
+  SOURCES_COMPACT_MAX_WIDTH,
+  SOURCES_MAX_WIDTH,
+  SOURCES_MIN_WIDTH,
   SOURCES_RAIL_WIDTH,
   SOURCES_WIDTH,
   STUDIO_EXPANDED_WIDTH,
   STUDIO_RAIL_WIDTH,
   STUDIO_WIDTH,
+  clampSourcesWidth,
 } from '../workspaceLayout';
+import SidebarResizeHandle from '../SidebarResizeHandle';
 import FlowSources, { type FlowRow, type SidebarHistoryProps } from './FlowSources';
 
 export type StudioMode = 'normal' | 'collapsed' | 'expanded';
@@ -26,8 +31,8 @@ interface SessionFlowProps {
   rows: FlowRow[];
   /** How many sources the session holds, loaded or not. */
   totalSources: number;
-  /** The session's source list, for loading its older pages as the column is scrolled. */
-  moreSources: Pick<PagedSources, 'hasNextPage' | 'isFetchingNextPage' | 'fetchNextPage'>;
+  /** The session's source list, for initial loading and loading older pages as the column is scrolled. */
+  moreSources: Pick<PagedSources, 'isLoading' | 'hasNextPage' | 'isFetchingNextPage' | 'fetchNextPage'>;
   /** Row ids lit: the hovered or selected source, and the sources of the picked concept. */
   litIds: Set<string>;
   /** The number the latest answer cites each source by, e.g. 2 for "[2]". */
@@ -52,6 +57,10 @@ interface SessionFlowProps {
   sourcesCollapsed?: boolean;
   /** Toggles the left sidebar between expanded and folded. */
   onToggleSourcesCollapse?: () => void;
+  /** Current width (px) of the expanded left Sources sidebar. */
+  sourcesWidth?: number;
+  /** Updates the width (px) of the left Sources sidebar when dragged. */
+  onResizeSources?: (width: number) => void;
   /** Inline session history shown above Sources in the left sidebar. */
   history?: SidebarHistoryProps;
   /** Whether the inline History list is expanded vertically. */
@@ -146,6 +155,7 @@ export default function SessionFlow(props: Readonly<SessionFlowProps>) {
   const wide = useMediaQuery('(min-width: 1024px)');
   const roomy = useMediaQuery(DOCKED_QUERY);
   const [localMobileTab, setLocalMobileTab] = useState<MobileWorkspaceTab>('chat');
+  const [resizingSources, setResizingSources] = useState(false);
   const activeMobileTab = props.mobileTab ?? localMobileTab;
   const setActiveMobileTab = props.onMobileTabChange ?? setLocalMobileTab;
 
@@ -235,6 +245,7 @@ export default function SessionFlow(props: Readonly<SessionFlowProps>) {
     <FlowSources
       rows={rows}
       total={props.totalSources}
+      isLoading={props.moreSources.isLoading}
       hasMore={props.moreSources.hasNextPage}
       loadingMore={props.moreSources.isFetchingNextPage}
       onLoadMore={props.moreSources.fetchNextPage}
@@ -326,7 +337,9 @@ export default function SessionFlow(props: Readonly<SessionFlowProps>) {
     );
   }
 
-  const sourcesWidth = props.sourcesCollapsed ? SOURCES_RAIL_WIDTH : roomy ? SOURCES_WIDTH : 252;
+  const maxSourcesWidth = roomy ? SOURCES_MAX_WIDTH : SOURCES_COMPACT_MAX_WIDTH;
+  const expandedSourcesWidth = clampSourcesWidth(props.sourcesWidth ?? (roomy ? SOURCES_WIDTH : 252), maxSourcesWidth);
+  const sourcesWidth = props.sourcesCollapsed ? SOURCES_RAIL_WIDTH : expandedSourcesWidth;
   let studioWidth = roomy ? STUDIO_WIDTH : 320;
   if (studioCollapsed) studioWidth = STUDIO_RAIL_WIDTH;
   else if (studioExpanded) studioWidth = roomy ? STUDIO_EXPANDED_WIDTH : 500;
@@ -335,10 +348,27 @@ export default function SessionFlow(props: Readonly<SessionFlowProps>) {
   return (
     <div className="absolute inset-0" style={inset}>
       <div
-        className="ws-motion relative grid h-full transition-[grid-template-columns] duration-250 ease-[cubic-bezier(0.4,0,0.2,1)]"
+        className={cn(
+          'ws-motion relative grid h-full',
+          !resizingSources && 'transition-[grid-template-columns] duration-250 ease-[cubic-bezier(0.4,0,0.2,1)]'
+        )}
         style={{ gap: GAP, gridTemplateColumns: columns }}
       >
-        <div className="flex min-h-0 min-w-0 flex-col">{sources}</div>
+        <div className="relative flex min-h-0 min-w-0 flex-col">
+          {sources}
+          {!props.sourcesCollapsed && props.onResizeSources && (
+            <SidebarResizeHandle
+              width={expandedSourcesWidth}
+              minWidth={SOURCES_MIN_WIDTH}
+              maxWidth={maxSourcesWidth}
+              defaultWidth={roomy ? SOURCES_WIDTH : 252}
+              label="Resize sources sidebar"
+              className="-right-[15px]"
+              onResize={props.onResizeSources}
+              onResizeStateChange={setResizingSources}
+            />
+          )}
+        </div>
         <div className="min-h-0 min-w-0">{centerChat}</div>
         <div className="min-h-0 min-w-0">{studio}</div>
       </div>

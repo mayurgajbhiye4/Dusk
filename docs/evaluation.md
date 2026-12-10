@@ -29,6 +29,7 @@ On a fresh environment:
 
 ```bash
 cd backend
+pip install "torch>=2.13.0" --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt
 alembic upgrade head      # ensures the answer_evaluations table and indexes exist
 ```
@@ -222,7 +223,7 @@ Every scored answer also emits one structured `ragas_online_eval` log line with 
 | `IncompleteOutputException` in `errors` | Raise `EVAL_JUDGE_MAX_TOKENS` or lower `EVAL_JUDGE_REASONING_EFFORT` |
 | `400 ... reasoning_effort` | The judge model doesn't support it: set `EVAL_JUDGE_REASONING_EFFORT=` (empty) |
 | `JudgeUnavailable` | `GEMINI_API_KEY` is missing or placeholder |
-| `rapidfuzz is required` | `pip install -r requirements.txt` |
+| `rapidfuzz is required` | Install the CPU torch wheel, then `pip install -r requirements.txt` |
 | `generate-testset`: "No compatible query synthesizers" | Too few or too short documents for multi-hop: add `--single-hop` or more sources |
 | Few samples generated | Gemini refused some documents (safety/recitation); they are skipped—generate a larger set |
 | Online report is empty | Set `EVAL_ONLINE_ENABLED=true` and `EVAL_ONLINE_SAMPLE_RATE > 0`, then restart the backend |
@@ -233,7 +234,7 @@ Every scored answer also emits one structured `ragas_online_eval` log line with 
 ## 7. Checklist
 
 ### Setup
-- [ ] `pip install -r backend/requirements.txt`
+- [ ] `pip install "torch>=2.13.0" --index-url https://download.pytorch.org/whl/cpu`, then `pip install -r backend/requirements.txt`
 - [ ] `alembic upgrade head` (creates `answer_evaluations`)
 - [ ] `GEMINI_API_KEY` set (optionally set `EVAL_JUDGE_MODEL`)
 - [ ] `pytest backend/tests/unit/test_evaluation.py` passes

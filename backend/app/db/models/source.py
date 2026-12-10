@@ -55,7 +55,8 @@ class Source(Base, UUIDMixin, TimestampMixin):
     )
     content_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
-    metadata_: Mapped[dict] = mapped_column("metadata", JSON, nullable=False, default={})
+    # Callable so each row gets its own dict. A shared {} would be mutated across inserts.
+    metadata_: Mapped[dict] = mapped_column("metadata", JSON, nullable=False, default=dict)
     content_text: Mapped[str | None] = mapped_column(String, nullable=True)
 
     last_indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

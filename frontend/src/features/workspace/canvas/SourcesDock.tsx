@@ -37,6 +37,7 @@ import {
   type SourceKind,
 } from '../sourceMeta';
 import { INGEST_PHASE_COPY, useSourceCounts, useSourcesLibrary, withoutSource, type PendingSource } from '../useWorkspaceData';
+import { IDLE_LIBRARY_ADD, type LibraryAddState } from '../libraryAdd';
 import { ADD_SOURCE_OPTIONS, KIND_ICON, runAddSourceOption, type AddSourceApi } from './addSourceOptions';
 
 export interface EntityFocus {
@@ -45,12 +46,7 @@ export interface EntityFocus {
   type: string;
 }
 
-export type LibraryAddState =
-  | { status: 'idle' }
-  | { status: 'adding'; sourceId: string }
-  | { status: 'error'; sourceId: string; message: string };
-
-const IDLE_LIBRARY_ADD: LibraryAddState = { status: 'idle' };
+export type { LibraryAddState };
 
 interface SourcesDockProps {
   isAuthenticated: boolean;
@@ -443,7 +439,7 @@ function SourcesKindFilters({
   if (!counts || counts.total <= 0) return null;
   const visibleKinds = SOURCE_KINDS.filter((k) => counts.by_kind[k] > 0 || kindFilter === k);
   return (
-    <div role="tablist" aria-label="Filter by type" className="flex gap-1.5 overflow-x-auto no-scrollbar">
+    <div role="tablist" aria-label="Filter by type" className="flex flex-wrap gap-1.5">
       <FilterChip active={kindFilter === 'all'} onClick={() => onKindFilterChange('all')} label="All" count={counts.total} />
       {visibleKinds.map((k) => (
         <FilterChip

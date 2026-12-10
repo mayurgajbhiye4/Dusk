@@ -13,6 +13,11 @@ from app.utils.text_security import ensure_public_url
 
 MAX_REDIRECTS = 5
 FETCH_TIMEOUT_SECONDS = 15.0
+FETCH_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (compatible; DuskResearchWorkspace/1.0; +https://localhost)"),
+    "Accept": "text/html,application/xhtml+xml,application/pdf,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 
 
 class ExtractionError(Exception):
@@ -38,7 +43,9 @@ async def fetch_url(url: str, max_bytes: int | None = None) -> FetchedDocument:
     )
 
     # Redirects are followed by hand so every hop gets the SSRF check
-    async with httpx.AsyncClient(follow_redirects=False, timeout=FETCH_TIMEOUT_SECONDS) as client:
+    async with httpx.AsyncClient(
+        headers=FETCH_HEADERS, follow_redirects=False, timeout=FETCH_TIMEOUT_SECONDS
+    ) as client:
         for _ in range(MAX_REDIRECTS + 1):
             await ensure_public_url(url)
             async with client.stream("GET", url) as response:

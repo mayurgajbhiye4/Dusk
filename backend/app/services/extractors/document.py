@@ -6,6 +6,7 @@ application/octet-stream. `metadata["format"]` reports what was found: "pdf", "d
 or "markdown".
 """
 
+import asyncio
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlparse
 
@@ -107,7 +108,9 @@ async def extract_url(url: str) -> dict:
                 f"This link is a file of type {fetched.content_type}, which can't be added. "
                 "Supported: web pages, PDF and Word (.docx)."
             )
-        result = WebExtractor.parse(fetched.body, url=url, charset=fetched.charset)
+        result = await asyncio.to_thread(
+            WebExtractor.parse, fetched.body, url=url, charset=fetched.charset
+        )
         result["metadata"]["format"] = "html"
 
     result["metadata"]["url"] = url
@@ -124,8 +127,9 @@ async def extract_upload(data: bytes, filename: str, content_type: str = "") -> 
     if result is None:
         if suffix not in TEXT_EXTENSIONS:
             raise UnsupportedFormatError(UNSUPPORTED_UPLOAD.format(name=filename))
+        decoded = await asyncio.to_thread(decode_text, data)
         result = {
-            "text": decode_text(data).strip(),
+            "text": decoded.strip(),
             "metadata": {"extractor": "PlainText", "format": TEXT_EXTENSIONS[suffix]},
         }
 

@@ -218,4 +218,17 @@ describe('useResearchChat turn lifecycle', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(onSessionCreated).not.toHaveBeenCalled();
   });
+
+  it('reports a failed history load instead of an empty conversation', async () => {
+    getMessages.mockRejectedValue(new Error('offline'));
+    const { result } = setup('a');
+    await waitFor(() => expect(result.current.isHistoryError).toBe(true));
+    expect(result.current.isLoadingHistory).toBe(false);
+    expect(result.current.messages).toEqual([]);
+
+    getMessages.mockResolvedValue([message('u1', 'user', 'Earlier question')]);
+    act(() => result.current.retryHistory());
+    await waitFor(() => expect(result.current.isHistoryError).toBe(false));
+    await waitFor(() => expect(lastContents(result.current.messages)).toEqual(['Earlier question']));
+  });
 });

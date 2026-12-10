@@ -18,7 +18,7 @@ class SourceChunk(Base, UUIDMixin, TimestampMixin):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(String, nullable=False)
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    metadata_: Mapped[dict] = mapped_column("metadata", JSON, nullable=False, default={})
+    metadata_: Mapped[dict] = mapped_column("metadata", JSON, nullable=False, default=dict)
     embedding = mapped_column(Vector(768))  # Assuming 768 dimensions for now, can be configured
 
     # Relationships

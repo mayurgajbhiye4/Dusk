@@ -233,8 +233,12 @@ async def test_attach_source_endpoint_does_not_link_failed_source(
 
     app.dependency_overrides[get_current_user] = lambda: USER
     app.dependency_overrides[get_db] = fake_db
-    monkeypatch.setattr("app.api.v1.sessions.get_session", AsyncMock(return_value=SimpleNamespace(id=session_id)))
-    monkeypatch.setattr("app.services.source_service.create_source", AsyncMock(return_value=failed_obj))
+    monkeypatch.setattr(
+        "app.api.v1.sessions.get_session", AsyncMock(return_value=SimpleNamespace(id=session_id))
+    )
+    monkeypatch.setattr(
+        "app.services.source_service.create_source", AsyncMock(return_value=failed_obj)
+    )
     monkeypatch.setattr("app.api.v1.sessions.add_source_to_session", add_mock)
     try:
         res = await async_client.post(
@@ -252,7 +256,9 @@ async def test_attach_source_endpoint_does_not_link_failed_source(
 
 @pytest.mark.asyncio
 async def test_youtube_extraction_failure_does_not_fall_back_to_web_scrape(monkeypatch):
-    web_extract = AsyncMock(return_value={"text": "YouTube page chrome", "metadata": {"title": "YT"}})
+    web_extract = AsyncMock(
+        return_value={"text": "YouTube page chrome", "metadata": {"title": "YT"}}
+    )
     monkeypatch.setattr(source_service, "extract_url", web_extract)
     monkeypatch.setattr(
         "app.tools.youtube_transcript.YouTubeTranscriptTool.get_transcript",
@@ -286,7 +292,11 @@ async def test_source_queries_exclude_failed_sources(monkeypatch):
     class _CapturingDB:
         async def execute(self, stmt):
             sqls.append(
-                str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+                str(
+                    stmt.compile(
+                        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+                    )
+                )
             )
             res = MagicMock()
             res.scalars.return_value.all.return_value = []
@@ -323,14 +333,19 @@ async def test_chat_attach_single_url_ignores_failed_youtube_source(monkeypatch)
         status=SourceStatus.failed,
     )
     add_mock = AsyncMock(return_value=True)
-    monkeypatch.setattr("app.services.source_service.create_source", AsyncMock(return_value=failed_yt))
+    monkeypatch.setattr(
+        "app.services.source_service.create_source", AsyncMock(return_value=failed_yt)
+    )
     monkeypatch.setattr("app.services.session_service.add_source_to_session", add_mock)
 
     source_ids: list[str] = []
     await chat_service._attach_single_url(
-        MagicMock(), uuid.uuid4(), USER.id, "https://www.youtube.com/watch?v=abc12345678", source_ids
+        MagicMock(),
+        uuid.uuid4(),
+        USER.id,
+        "https://www.youtube.com/watch?v=abc12345678",
+        source_ids,
     )
 
     assert source_ids == []
     add_mock.assert_not_awaited()
-

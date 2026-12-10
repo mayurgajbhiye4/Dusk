@@ -220,55 +220,69 @@ def _library_fetch_sync(video_id: str) -> dict[str, Any] | None:
             youtube_data_unparsable,
         )
 
-        # ── Sub-strategy 0: direct get_transcript() ─────────────────────────
-        try:
-            raw = YouTubeTranscriptApi.get_transcript(
-                video_id, languages=["en", "en-US", "en-GB", "a.en"]
-            )
-            full_text = _segments_to_text(raw)
-            if full_text:
+        ytt_api = YouTubeTranscriptApi()
+        fetch_fn = getattr(ytt_api, "fetch", None) or getattr(
+            YouTubeTranscriptApi, "get_transcript", None
+        )
+        list_fn = getattr(ytt_api, "list", None) or getattr(
+            YouTubeTranscriptApi, "list_transcripts", None
+        )
+
+        # ── Sub-strategy 0: direct fetch() / get_transcript() ───────────────
+        if fetch_fn is not None:
+            try:
+                raw = fetch_fn(video_id, languages=["en", "en-US", "en-GB", "a.en"])
+                segments = list(raw)
+                full_text = _segments_to_text(segments)
+                if full_text:
+                    lang_code = getattr(raw, "language_code", "en")
+                    is_generated = getattr(raw, "is_generated", True)
+                    logger.info(
+                        "YouTube transcript via fetch()",
+                        video_id=video_id,
+                        language=lang_code,
+                        segments=len(segments),
+                        chars=len(full_text),
+                    )
+                    return {
+                        "text": full_text,
+                        "language": lang_code,
+                        "is_generated": is_generated,
+                        "segments": len(segments),
+                        "status": "success",
+                    }
+            except no_transcript_found:
                 logger.info(
-                    "YouTube transcript via get_transcript()",
+                    "fetch(): no English transcript — trying list()",
                     video_id=video_id,
-                    segments=len(raw),
-                    chars=len(full_text),
                 )
-                return {
-                    "text": full_text,
-                    "language": "en",
-                    "is_generated": True,
-                    "segments": len(raw),
-                    "status": "success",
-                }
-        except no_transcript_found:
-            logger.info(
-                "get_transcript(): no English transcript — trying list_transcripts",
-                video_id=video_id,
-            )
-        except po_token_required as e:
-            # YouTube requires a browser token — library can't help, fall through
-            # to the httpx timedtext scrape which bypasses the API entirely.
-            logger.warning(
-                "get_transcript(): PoTokenRequired — falling through to timedtext scrape",
-                video_id=video_id,
-                error=str(e),
-            )
-            return None  # signal caller: skip remaining library sub-strategies
-        except _hard_fail as e:
-            logger.warning(
-                "get_transcript() returned hard failure",
-                video_id=video_id,
-                error_type=type(e).__name__,
-                error=str(e),
-            )
-            return None
+            except po_token_required as e:
+                # YouTube requires a browser token — library can't help, fall through
+                # to the remaining strategies.
+                logger.warning(
+                    "fetch(): PoTokenRequired — falling through to next strategy",
+                    video_id=video_id,
+                    error=str(e),
+                )
+                return None  # signal caller: skip remaining library sub-strategies
+            except _hard_fail as e:
+                logger.warning(
+                    "fetch() returned hard failure",
+                    video_id=video_id,
+                    error_type=type(e).__name__,
+                    error=str(e),
+                )
+                return None
 
         # ── Sub-strategy 1: list all transcripts, pick best ─────────────────
+        if list_fn is None:
+            return None
+
         try:
-            transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+            transcript_list = list_fn(video_id)
         except _hard_fail as e:
             logger.warning(
-                "list_transcripts() hard failure",
+                "list() hard failure",
                 video_id=video_id,
                 error_type=type(e).__name__,
                 error=str(e),
@@ -580,10 +594,11 @@ def _ytdlp_get_subtitle_info_sync(video_id: str) -> dict[str, Any] | None:
 
         ydl_opts = {
             "skip_download": True,
+            "ignore_no_formats_error": True,
+            "check_formats": False,
             "quiet": True,
             "no_warnings": True,
             "extract_flat": False,
-            "extractor_args": {"youtube": {"player_client": ["android", "ios", "mweb", "web"]}},
         }
 
         # pyrefly: ignore [bad-argument-type]
@@ -592,6 +607,10 @@ def _ytdlp_get_subtitle_info_sync(video_id: str) -> dict[str, Any] | None:
                 f"https://www.youtube.com/watch?v={video_id}",
                 download=False,
             )
+
+        if not info:
+            logger.warning("yt-dlp returned empty info", video_id=video_id)
+            return None
 
         video_title = info.get("title")
         manual_subs: dict = info.get("subtitles") or {}

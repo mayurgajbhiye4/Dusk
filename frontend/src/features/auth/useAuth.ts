@@ -62,10 +62,15 @@ export function useAuth() {
     resetRegister();
   }, [resetLogin, resetGoogleLogin, resetRegister]);
 
+  const isAuthPending = isLoading && !!token;
+
   return {
     user,
-    isLoading: isLoading && !!token,
-    isAuthenticated: !!user,
+    isLoading: isAuthPending,
+    // Treat a stored token as optimistically authenticated while /auth/me validates in the background
+    // so refreshing /sessions/:id mounts the workspace immediately and fires session queries in parallel.
+    // If the token is invalid (401), apiClient clears it and isAuthPending becomes false.
+    isAuthenticated: !!user || isAuthPending,
     login: loginMutation.mutateAsync,
     isLoggingIn: loginMutation.isPending,
     loginError: loginMutation.error,

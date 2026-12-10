@@ -270,7 +270,7 @@ describe('adding from your library', () => {
   });
 
   it('shows progress while adding', async () => {
-    renderLibrary({ libraryAdd: { status: 'adding', sourceId: 's1' } });
+    renderLibrary({ libraryAdd: { status: 'adding', sourceId: 's1', requestId: 1 } });
     const button = await screen.findByRole('button', { name: 'Add Source 1 to this session' });
     expect(button).toBeDisabled();
     expect(button).toHaveTextContent('Adding…');

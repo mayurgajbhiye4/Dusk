@@ -1,6 +1,7 @@
 import asyncio
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from app.core.config import settings
@@ -11,6 +12,8 @@ logger = get_logger(__name__)
 
 # Gemini embed_content accepts up to 100 inputs per batch request
 EMBEDDING_BATCH_SIZE = 100
+# Concurrent batch requests for large sources (e.g. GitHub repos with thousands of chunks)
+EMBEDDING_MAX_CONCURRENCY = 4
 
 # In-memory LRU + TTL cache for short query embeddings (avoids re-embedding repeated queries / retries)
 _QUERY_CACHE_MAX_SIZE = 256
@@ -84,16 +87,27 @@ def _get_genai_client(api_key: str) -> Any:
 
 def _embed_batches_sync(api_key: str, model_name: str, texts: list[str]) -> list[list[float]]:
     client = _get_genai_client(api_key)
+    batches = [
+        texts[i : i + EMBEDDING_BATCH_SIZE] for i in range(0, len(texts), EMBEDDING_BATCH_SIZE)
+    ]
 
-    vectors: list[list[float]] = []
-    for i in range(0, len(texts), EMBEDDING_BATCH_SIZE):
-        batch = texts[i : i + EMBEDDING_BATCH_SIZE]
+    def _embed_one(batch: list[str]) -> list[list[float]]:
         response = client.models.embed_content(
             model=model_name,
             contents=batch,
             config={"output_dimensionality": settings.EMBEDDING_DIMENSIONS},
         )
-        vectors.extend(list(emb.values or []) for emb in (response.embeddings or []))
+        return [list(emb.values or []) for emb in (response.embeddings or [])]
+
+    vectors: list[list[float]] = []
+    if len(batches) <= 2:
+        for batch in batches:
+            vectors.extend(_embed_one(batch))
+    else:
+        max_workers = min(EMBEDDING_MAX_CONCURRENCY, len(batches))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            for batch_vectors in pool.map(_embed_one, batches):
+                vectors.extend(batch_vectors)
     return vectors
 
 

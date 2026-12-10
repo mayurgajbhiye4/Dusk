@@ -20,6 +20,9 @@ class ResearchChatState(TypedDict, total=False):
     citations: list[dict]
     # Follow-up questions the answer model wrote after FOLLOW_UPS_MARKER (never streamed to the user)
     follow_ups: list[str]
+    relations: list[dict]
+    threads: list[dict]
+    evidence: dict
     # First-turn title generation: ask generate_node to emit TITLE | ... inside FOLLOW_UPS_MARKER
     needs_session_title: bool
     session_title: str | None

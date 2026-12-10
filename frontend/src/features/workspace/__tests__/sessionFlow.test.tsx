@@ -99,6 +99,12 @@ describe('FlowSources', () => {
     expect(screen.queryByRole('button', { name: /Remove Paper/ })).toBeNull();
   });
 
+  it('shows a loading spinner instead of the empty-sources grid while session sources are loading', () => {
+    renderSources([], { sessionId: 'sess', isLoading: true });
+    expect(screen.getByText('Loading sources')).toBeInTheDocument();
+    expect(screen.queryByText(/Or add from your library/i)).toBeNull();
+  });
+
   it("lists the session's sources, and hovering or picking one reaches the map", () => {
     const { onHoverSource, onSelectSource } = renderSources([
       { id: 's1', sourceId: 's1', kind: 'pdf', title: 'Attention Is All You Need', origin: 'arxiv.org' },
