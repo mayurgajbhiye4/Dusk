@@ -1,14 +1,37 @@
-"""Unit tests for YouTube video-id parsing, caption helpers, and transcript strategy fallback."""
+"""Unit tests for Monid-backed YouTube transcript extraction and rate limiting."""
 
 from __future__ import annotations
 
-import sys
-import types
+import json
 
+import httpx
 import pytest
 
+from app.core.config import settings
+from app.core.rate_limit import limiter_backend
 from app.tools import youtube_transcript as yt
 from app.tools.youtube_transcript import YouTubeTranscriptTool
+
+
+@pytest.fixture(autouse=True)
+def reset_monid_state(monkeypatch):
+    """Reset rate-limit state and default test API key for each test."""
+    limiter_backend.reset()
+    monkeypatch.setattr(settings, "MONID_API_KEY", "monid_test_key")
+    monkeypatch.setattr(settings, "MONID_API_BASE_URL", "https://api.monid.ai")
+    monkeypatch.setattr(settings, "MONID_YOUTUBE_PROVIDER", "sft")
+    monkeypatch.setattr(settings, "MONID_YOUTUBE_ENDPOINT", "/free/youtube/transcript")
+    yield
+    limiter_backend.reset()
+
+
+def _patch_httpx(monkeypatch, handler):
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        yt.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
 
 
 @pytest.mark.parametrize(
@@ -29,7 +52,7 @@ def test_extract_video_id(url, expected):
 
 
 def test_clean_text_strips_tags_and_collapses_whitespace():
-    assert yt._clean_text("  hello <b>world</b>\n  again  ") == "hello world again"
+    assert yt._clean_text("  hello <b>world</b>\n  &amp; again  ") == "hello world & again"
 
 
 def test_segments_to_text_accepts_dicts_and_objects():
@@ -41,263 +64,221 @@ def test_segments_to_text_accepts_dicts_and_objects():
     )
 
 
-def test_extract_json_array_ignores_brackets_inside_strings():
-    html = (
-        '"captionTracks": ['
-        '{"baseUrl": "https://timedtext.example/a?q=foo]bar", "languageCode": "en"},'
-        '{"baseUrl": "https://timedtext.example/b", "languageCode": "es", "kind": "asr"}'
-        "]"
-    )
-    tracks = yt._extract_json_array(html, "captionTracks")
-    assert tracks is not None
-    assert tracks[0]["baseUrl"].endswith("foo]bar")
-    assert len(tracks) == 2
-
-
-def test_extract_json_array_returns_none_for_malformed_json():
-    assert yt._extract_json_array('"captionTracks": [not-json]', "captionTracks") is None
-    assert yt._extract_json_array("no tracks here", "captionTracks") is None
-
-
-def test_set_fmt_replaces_or_appends_query_param():
-    assert yt._set_fmt("https://t.example/a?fmt=srv3&lang=en", "json3") == (
-        "https://t.example/a?fmt=json3&lang=en"
-    )
-    assert yt._set_fmt("https://t.example/a?lang=en", "json3") == (
-        "https://t.example/a?lang=en&fmt=json3"
-    )
-    assert yt._set_fmt("https://t.example/a", "json3") == "https://t.example/a?fmt=json3"
-
-
-def test_parse_timedtext_json3_joins_caption_segments():
-    raw = (
-        '{"events": ['
-        '{"segs": [{"utf8": "Scaled\\n"}, {"utf8": "attention"}]},'
-        '{"segs": [{"utf8": "\\n"}, {"utf8": " stabilizes gradients."}]}'
-        "]}"
-    )
-    assert yt._parse_timedtext_json3(raw) == "Scaled attention stabilizes gradients."
-    assert yt._parse_timedtext_json3("not-json") == ""
-
-
-def test_pick_best_track_prefers_manual_english():
-    tracks = [
-        {"languageCode": "es", "kind": ""},
-        {"languageCode": "en", "kind": "asr"},
-        {"languageCode": "en", "kind": ""},
-    ]
-    assert yt._pick_best_track(tracks)["kind"] == ""
-    assert yt._pick_best_track(tracks)["languageCode"] == "en"
-    assert yt._pick_best_track([]) is None
-
-
-def test_pick_ytdlp_subtitle_prefers_english_json3():
-    subs = {
-        "fr": [{"ext": "vtt", "url": "https://subs.example/fr.vtt"}],
-        "en": [
-            {"ext": "vtt", "url": "https://subs.example/en.vtt"},
-            {"ext": "json3", "url": "https://subs.example/en.json3"},
-        ],
-    }
-    picked = yt._pick_ytdlp_subtitle(subs, is_generated=False, video_title="Attention")
-    assert picked == {
-        "url": "https://subs.example/en.json3",
-        "ext": "json3",
-        "language": "en",
-        "is_generated": False,
-        "title": "Attention",
-    }
-    assert yt._pick_ytdlp_subtitle({}, is_generated=True, video_title=None) is None
-
-
-class _Snippet:
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-
-class _Fetched:
-    def __init__(self, text: str, language_code: str = "en", is_generated: bool = False) -> None:
-        self._text = text
-        self.language_code = language_code
-        self.is_generated = is_generated
-
-    def __iter__(self):
-        yield _Snippet(self._text)
-
-
-class _Transcript:
-    def __init__(self, text: str, language_code: str = "de", is_generated: bool = True) -> None:
-        self.language_code = language_code
-        self.is_generated = is_generated
-        self._text = text
-
-    def fetch(self):
-        return _Fetched(self._text, self.language_code, self.is_generated)
-
-
-class _TranscriptList:
-    def __init__(self, transcript: _Transcript | None) -> None:
-        self._transcript = transcript
-
-    def find_manually_created_transcript(self, _langs):
-        raise self.missing
-
-    def find_generated_transcript(self, _langs):
-        raise self.missing
-
-    def __iter__(self):
-        if self._transcript is not None:
-            yield self._transcript
-
-
-def _install_library(monkeypatch, api_cls, **errors):
-    errors_mod = types.ModuleType("youtube_transcript_api._errors")
-    for name, exc in errors.items():
-        setattr(errors_mod, name, exc)
-    api_mod = types.ModuleType("youtube_transcript_api")
-    api_mod.YouTubeTranscriptApi = api_cls
-    monkeypatch.setitem(sys.modules, "youtube_transcript_api", api_mod)
-    monkeypatch.setitem(sys.modules, "youtube_transcript_api._errors", errors_mod)
-
-
-def test_library_fetch_uses_direct_fetch_and_strips_markup(monkeypatch):
-    class Api:
-        def fetch(self, video_id, languages=None):
-            assert video_id == "aircAruvnKk"
-            assert "en" in languages
-            return _Fetched("scaled <b>attention</b>")
-
-    _install_library(monkeypatch, Api)
-    result = yt._library_fetch_sync("aircAruvnKk")
-    assert result["status"] == "success"
-    assert result["text"] == "scaled attention"
-    assert result["is_generated"] is False
-    assert result["segments"] == 1
-
-
-def test_library_fetch_falls_through_to_any_language_list(monkeypatch):
-    class NoTranscriptFound(Exception):
-        pass
-
-    class Api:
-        def fetch(self, video_id, languages=None):
-            raise NoTranscriptFound("no english")
-
-        def list(self, video_id):
-            listing = _TranscriptList(_Transcript("Achtung Skalierung"))
-            listing.missing = NoTranscriptFound
-            return listing
-
-    _install_library(monkeypatch, Api, NoTranscriptFound=NoTranscriptFound)
-    result = yt._library_fetch_sync("aircAruvnKk")
-    assert result["language"] == "de"
-    assert result["text"] == "Achtung Skalierung"
-    assert result["is_generated"] is True
-
-
-def test_library_fetch_returns_none_on_hard_failure(monkeypatch):
-    class TranscriptsDisabled(Exception):
-        pass
-
-    class Api:
-        def fetch(self, video_id, languages=None):
-            raise TranscriptsDisabled("off")
-
-        def list(self, video_id):
-            raise AssertionError("list should not run after a hard failure")
-
-    _install_library(monkeypatch, Api, TranscriptsDisabled=TranscriptsDisabled)
-    assert yt._library_fetch_sync("aircAruvnKk") is None
-
-
-async def test_get_transcript_stops_after_library_success(monkeypatch):
-    async def library(_video_id):
-        return {
-            "text": "Library transcript about attention.",
+def test_parse_monid_output_handles_text_and_segments():
+    parsed = yt._parse_monid_output(
+        {
+            "videoId": "aircAruvnKk",
             "language": "en",
-            "is_generated": False,
-            "segments": 4,
-            "status": "success",
-            "title": "Neural Networks",
+            "text": "Scaled <b>attention</b> stabilizes gradients.",
+            "segments": [{"startMs": 0, "durationMs": 2000, "text": "Scaled attention"}],
+            "title": "Attention Is All You Need",
         }
+    )
+    assert parsed == {
+        "text": "Scaled attention stabilizes gradients.",
+        "language": "en",
+        "is_generated": True,
+        "segments": 1,
+        "title": "Attention Is All You Need",
+    }
 
-    async def later(_video_id):
-        raise AssertionError("later strategies should not run")
+    seg_only = yt._parse_monid_output(
+        {
+            "language": "de",
+            "segments": [{"text": "Hallo"}, {"text": "Welt"}],
+        }
+    )
+    assert seg_only is not None
+    assert seg_only["text"] == "Hallo Welt"
+    assert seg_only["language"] == "de"
+    assert seg_only["segments"] == 2
 
-    async def unused_title(_video_id):
-        return "Page title"
+    assert yt._parse_monid_output({}) is None
+    assert yt._parse_monid_output(None) is None
 
-    monkeypatch.setattr(yt, "_fetch_via_library", library)
-    monkeypatch.setattr(yt, "_fetch_via_timedtext", later)
-    monkeypatch.setattr(yt, "_fetch_via_ytdlp", later)
-    monkeypatch.setattr(yt, "_get_video_title", unused_title)
+
+async def test_get_transcript_fetches_via_monid_with_zero_youtube_hits(monkeypatch):
+    requests_seen: list[tuple[str, str, str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "youtube.com" not in request.url.host
+        assert "youtu.be" not in request.url.host
+        body = json.loads(request.content.decode()) if request.content else {}
+        requests_seen.append((request.method, request.url.host, request.url.path, body))
+
+        if request.url.host == "noembed.com":
+            return httpx.Response(
+                200,
+                json={"title": "But what is a neural network?"},
+            )
+
+        assert request.url.host == "api.monid.ai"
+        assert request.headers["authorization"] == "Bearer monid_test_key"
+        return httpx.Response(
+            200,
+            json={
+                "status": "COMPLETED",
+                "providerResponse": {"httpStatus": 200},
+                "output": {
+                    "videoId": "aircAruvnKk",
+                    "language": "en",
+                    "text": "Neural networks learn representations.",
+                    "segments": [
+                        {"startMs": 0, "durationMs": 1000, "text": "Neural networks"},
+                        {"startMs": 1000, "durationMs": 1500, "text": "learn representations."},
+                    ],
+                },
+            },
+        )
+
+    _patch_httpx(monkeypatch, handler)
 
     result = await YouTubeTranscriptTool().get_transcript(
-        "https://www.youtube.com/watch?v=aircAruvnKk"
+        "https://www.youtube.com/watch?v=aircAruvnKk",
+        user_id="user-1",
     )
-    assert result["status"] == "success"
+
+    assert result["status"] == "success_monid"
     assert result["video_id"] == "aircAruvnKk"
-    assert result["title"] == "Neural Networks"
-    assert result["text"].startswith("Library transcript")
+    assert result["title"] == "But what is a neural network?"
+    assert result["text"] == "Neural networks learn representations."
+    assert result["language"] == "en"
+    assert result["segments"] == 2
+
+    monid_reqs = [r for r in requests_seen if r[1] == "api.monid.ai"]
+    assert len(monid_reqs) == 1
+    assert monid_reqs[0] == (
+        "POST",
+        "api.monid.ai",
+        "/v1/run",
+        {
+            "provider": "sft",
+            "endpoint": "/free/youtube/transcript",
+            "input": {"body": {"video": "aircAruvnKk"}},
+        },
+    )
 
 
-async def test_get_transcript_falls_back_to_timedtext_then_ytdlp(monkeypatch):
-    calls: list[str] = []
+async def test_execute_delegates_to_get_transcript(monkeypatch):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "COMPLETED",
+                "providerResponse": {"httpStatus": 200},
+                "output": {"text": "Transcript from execute()", "language": "en"},
+            },
+        )
 
-    async def library(_video_id):
-        calls.append("library")
-        return None
+    _patch_httpx(monkeypatch, handler)
 
-    async def timedtext(_video_id):
-        calls.append("timedtext")
-        return {"text": "", "status": "empty"}
-
-    async def ytdlp(_video_id):
-        calls.append("ytdlp")
-        return {
-            "text": "yt-dlp captions",
-            "language": "en",
-            "is_generated": True,
-            "segments": 2,
-            "status": "success_ytdlp",
-        }
-
-    async def title(_video_id):
-        calls.append("title")
-        return "Fallback Title"
-
-    monkeypatch.setattr(yt, "_fetch_via_library", library)
-    monkeypatch.setattr(yt, "_fetch_via_timedtext", timedtext)
-    monkeypatch.setattr(yt, "_fetch_via_ytdlp", ytdlp)
-    monkeypatch.setattr(yt, "_get_video_title", title)
-
-    result = await YouTubeTranscriptTool().execute(url="https://youtu.be/aircAruvnKk")
-    assert calls.index("library") < calls.index("timedtext") < calls.index("ytdlp")
-    assert "title" in calls
-    assert result["status"] == "success_ytdlp"
-    assert result["title"] == "Fallback Title"
-    assert result["text"] == "yt-dlp captions"
+    res = await YouTubeTranscriptTool().execute(url="https://youtu.be/aircAruvnKk")
+    assert res["status"] == "success_monid"
+    assert res["text"] == "Transcript from execute()"
 
 
-async def test_get_transcript_reports_unavailable_and_rejects_bad_urls(monkeypatch):
-    async def empty(_video_id):
-        return None
+@pytest.mark.parametrize(
+    ("status_code", "payload", "expected_error"),
+    [
+        (429, {"code": 429, "errorCode": "RATE_LIMITED"}, yt.QUOTA_EXCEEDED_MSG),
+        (402, {"code": 402, "errorCode": "WALLET_INSUFFICIENT_FUNDS"}, yt.QUOTA_EXCEEDED_MSG),
+        (200, {"status": "BLOCKED", "reason": "Workspace budget exceeded"}, yt.QUOTA_EXCEEDED_MSG),
+        (503, {"code": 503, "errorCode": "SERVICE_UNAVAILABLE"}, yt.SERVICE_UNAVAILABLE_MSG),
+        (500, {"code": 500, "errorCode": "INTERNAL_ERROR"}, yt.SERVICE_UNAVAILABLE_MSG),
+        (404, {"code": 404, "message": "No captions"}, yt.NO_CAPTIONS_MSG),
+    ],
+)
+async def test_get_transcript_handles_monid_quota_and_downtime_gracefully(
+    monkeypatch, status_code, payload, expected_error
+):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status_code, json=payload)
 
-    async def title(_video_id):
-        return "Untitled Video"
+    _patch_httpx(monkeypatch, handler)
 
-    monkeypatch.setattr(yt, "_fetch_via_library", empty)
-    monkeypatch.setattr(yt, "_fetch_via_timedtext", empty)
-    monkeypatch.setattr(yt, "_fetch_via_ytdlp", empty)
-    monkeypatch.setattr(yt, "_get_video_title", title)
-
-    missing = await YouTubeTranscriptTool().get_transcript(
+    res = await YouTubeTranscriptTool().get_transcript(
         "https://www.youtube.com/watch?v=aircAruvnKk"
     )
-    assert missing["status"] == "unavailable"
-    assert missing["title"] == "Untitled Video"
-    assert "could not be extracted" in missing["text"]
+    assert res["status"] == "unavailable"
+    assert res["error"] == expected_error
+    assert "could not be extracted" in res["text"]
 
+
+async def test_get_transcript_handles_missing_api_key(monkeypatch):
+    monkeypatch.setattr(settings, "MONID_API_KEY", "")
+    _patch_httpx(monkeypatch, lambda _req: httpx.Response(404))
+
+    res = await YouTubeTranscriptTool().get_transcript(
+        "https://www.youtube.com/watch?v=aircAruvnKk"
+    )
+    assert res["status"] == "unavailable"
+    assert res["error"] == yt.SERVICE_UNAVAILABLE_MSG
+    assert res["title"] == "YouTube Video (aircAruvnKk)"
+
+
+async def test_get_transcript_enforces_app_youtube_rate_limits(monkeypatch):
+    monkeypatch.setattr(settings, "PIPELINE_YOUTUBE_USER_RPM", 1)
+    monkeypatch.setattr(settings, "PIPELINE_YOUTUBE_HOURLY_LIMIT", 10)
+    monkeypatch.setattr(settings, "PIPELINE_YOUTUBE_DAILY_LIMIT", 20)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "COMPLETED",
+                "providerResponse": {"httpStatus": 200},
+                "output": {"text": "Allowed once", "language": "en"},
+            },
+        )
+
+    _patch_httpx(monkeypatch, handler)
+
+    first = await YouTubeTranscriptTool().get_transcript(
+        "https://www.youtube.com/watch?v=aircAruvnKk",
+        user_id="user-rate-test",
+    )
+    assert first["status"] == "success_monid"
+
+    second = await YouTubeTranscriptTool().get_transcript(
+        "https://www.youtube.com/watch?v=aircAruvnKk",
+        user_id="user-rate-test",
+    )
+    assert second["status"] == "unavailable"
+    assert second["error"] == yt.USER_RATE_LIMIT_MSG
+
+
+async def test_get_transcript_enforces_global_hourly_cap(monkeypatch):
+    monkeypatch.setattr(settings, "PIPELINE_YOUTUBE_USER_RPM", 10)
+    monkeypatch.setattr(settings, "PIPELINE_YOUTUBE_HOURLY_LIMIT", 1)
+    monkeypatch.setattr(settings, "PIPELINE_YOUTUBE_DAILY_LIMIT", 10)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "COMPLETED",
+                "providerResponse": {"httpStatus": 200},
+                "output": {"text": "First global call", "language": "en"},
+            },
+        )
+
+    _patch_httpx(monkeypatch, handler)
+
+    first = await YouTubeTranscriptTool().get_transcript(
+        "https://www.youtube.com/watch?v=aircAruvnKk",
+        user_id="user-a",
+    )
+    assert first["status"] == "success_monid"
+
+    second = await YouTubeTranscriptTool().get_transcript(
+        "https://www.youtube.com/watch?v=aircAruvnKk",
+        user_id="user-b",
+    )
+    assert second["status"] == "unavailable"
+    assert second["error"] == yt.QUOTA_EXCEEDED_MSG
+
+
+async def test_get_transcript_rejects_bad_urls():
     invalid = await YouTubeTranscriptTool().get_transcript("https://example.com/watch")
     assert invalid["status"] == "error"
     assert invalid["text"] == ""

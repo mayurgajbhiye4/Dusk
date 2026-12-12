@@ -392,6 +392,9 @@ export const INGEST_PHASE_COPY = {
 // When an ingesting source is shown as indexing, and how long a finished one stays listed
 const READING_MS = 1400;
 const READY_LINGER_MS = 6000;
+// Background graph / mind map extraction runs right after passages are indexed
+const MINDMAP_POLL_MS = 3000;
+const MINDMAP_EXTRACT_TIMEOUT_MS = 25000;
 
 let nextTempId = 0;
 
@@ -430,6 +433,19 @@ function describeIngestError(err: unknown): string {
 export function useSourceIngest(sessionId: string | null, ensureSession?: (title: string) => Promise<string>) {
   const queryClient = useQueryClient();
   const [pending, dispatch] = useReducer(pendingIngestReducer, [] as PendingSource[]);
+  const [extractingMapIds, setExtractingMapIds] = useState<string[]>([]);
+
+  const markMapExtracted = useCallback((sourceId: string) => {
+    setExtractingMapIds((prev) => (prev.includes(sourceId) ? prev.filter((id) => id !== sourceId) : prev));
+  }, []);
+
+  useEffect(() => {
+    if (extractingMapIds.length === 0) return;
+    const id = setInterval(() => {
+      void queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
+    }, MINDMAP_POLL_MS);
+    return () => clearInterval(id);
+  }, [extractingMapIds.length, queryClient]);
 
   const run = useCallback(
     async (item: IngestingSource) => {
@@ -472,12 +488,17 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
         void queryClient.invalidateQueries({ queryKey: ['sources'] });
         void queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
         void queryClient.invalidateQueries({ queryKey: ['curiosity'] });
-        // Graph / MindMap extraction runs asynchronously after passages are indexed;
-        // refresh once more shortly after so newly extracted entities appear automatically.
-        setTimeout(() => {
-          void queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
-          void queryClient.invalidateQueries({ queryKey: ['curiosity'] });
-        }, 4000);
+        // Graph / MindMap extraction runs asynchronously right after passages are indexed;
+        // track this source so the Mind Map panel shows a loading spinner and polls until entities appear.
+        if (created?.id && getSourceState(created) !== 'ingesting') {
+          const extractedId = created.id;
+          setExtractingMapIds((prev) => (prev.includes(extractedId) ? prev : [...prev, extractedId]));
+          setTimeout(() => {
+            setExtractingMapIds((prev) => prev.filter((id) => id !== extractedId));
+            void queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] });
+            void queryClient.invalidateQueries({ queryKey: ['curiosity'] });
+          }, MINDMAP_EXTRACT_TIMEOUT_MS);
+        }
         if (targetId) {
           void queryClient.invalidateQueries({ queryKey: ['session-sources', targetId] });
           void queryClient.invalidateQueries({ queryKey: ['sessions'] });
@@ -537,7 +558,7 @@ export function useSourceIngest(sessionId: string | null, ensureSession?: (title
     dispatch({ type: 'dismiss', tempId });
   }, []);
 
-  return { pending, ingest, retry, dismiss };
+  return { pending, ingest, retry, dismiss, extractingMapIds, markMapExtracted };
 }
 
 export function useMediaQuery(query: string): boolean {

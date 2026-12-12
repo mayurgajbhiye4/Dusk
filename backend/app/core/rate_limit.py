@@ -327,6 +327,35 @@ def enforce_pipeline_rate_limit(
         )
 
 
+def enforce_youtube_rate_limit(user_id: str | None = None) -> None:
+    """
+    Enforces per-user and global YouTube transcript rate limits to stay safely within
+    Monid's free-tier quota (50/hour, 200/day per workspace).
+    """
+    if user_id:
+        enforce_pipeline_rate_limit(
+            scope="pipeline:youtube:user",
+            limit=settings.PIPELINE_YOUTUBE_USER_RPM,
+            window=60,
+            identifier=user_id,
+            description="Per-user YouTube transcript extraction rate limit",
+        )
+    enforce_pipeline_rate_limit(
+        scope="pipeline:youtube:hourly",
+        limit=settings.PIPELINE_YOUTUBE_HOURLY_LIMIT,
+        window=3600,
+        identifier=None,
+        description="Global hourly YouTube transcript cap (aligned with Monid free-tier 50/hr limit)",
+    )
+    enforce_pipeline_rate_limit(
+        scope="pipeline:youtube:daily",
+        limit=settings.PIPELINE_YOUTUBE_DAILY_LIMIT,
+        window=86400,
+        identifier=None,
+        description="Global daily YouTube transcript cap (aligned with Monid free-tier 200/day limit)",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Pre-configured Rate Limiters for All Backend Endpoints
 # ---------------------------------------------------------------------------
@@ -587,6 +616,27 @@ def get_all_rate_limits() -> list[dict[str, Any]]:
                 "window_seconds": 60,
                 "category": "pipeline",
                 "description": "Pipeline hybrid RAG retrieval safety limit across vector search and reranking",
+            },
+            {
+                "scope": "pipeline:youtube:user",
+                "limit": settings.PIPELINE_YOUTUBE_USER_RPM,
+                "window_seconds": 60,
+                "category": "pipeline",
+                "description": "Per-user YouTube transcript extraction rate limit (Monid API)",
+            },
+            {
+                "scope": "pipeline:youtube:hourly",
+                "limit": settings.PIPELINE_YOUTUBE_HOURLY_LIMIT,
+                "window_seconds": 3600,
+                "category": "pipeline",
+                "description": "Global hourly YouTube transcript cap (aligned with Monid free-tier 50/hr limit)",
+            },
+            {
+                "scope": "pipeline:youtube:daily",
+                "limit": settings.PIPELINE_YOUTUBE_DAILY_LIMIT,
+                "window_seconds": 86400,
+                "category": "pipeline",
+                "description": "Global daily YouTube transcript cap (aligned with Monid free-tier 200/day limit)",
             },
         ]
     )

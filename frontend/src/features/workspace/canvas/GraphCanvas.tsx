@@ -490,9 +490,11 @@ function resolveViewEmpty(
       />
     );
   }
-  const rebuildLabel = params.isRebuildingRelations ? 'Rebuilding…' : 'Rebuild map';
+  if (params.isRebuildingRelations) {
+    return <LoadingNote label="Building mind map…" />;
+  }
   const rebuildAction = params.onRebuildRelations
-    ? { label: rebuildLabel, onClick: params.onRebuildRelations, disabled: params.isRebuildingRelations }
+    ? { label: 'Rebuild map', onClick: params.onRebuildRelations }
     : undefined;
   const unmapped = {
     source: "This source isn't mapped yet",
@@ -941,17 +943,19 @@ export default function GraphCanvas({
   if (variant === 'board') {
     const boardNote =
       !overlay && mindMaps.length === 0 && concepts.length > 0
-        ? (
-            <CanvasMessage
-              title="No mind maps for this filter"
-              body="Try selecting All relations below, or rebuild relations to extract connections between concepts."
-              action={
-                onRebuildRelations
-                  ? { label: isRebuildingRelations ? 'Rebuilding…' : 'Rebuild relations', onClick: onRebuildRelations, disabled: isRebuildingRelations }
-                  : undefined
-              }
-            />
-          )
+        ? isRebuildingRelations
+          ? <LoadingNote label="Building mind map…" />
+          : (
+              <CanvasMessage
+                title="No mind maps for this filter"
+                body="Try selecting All relations below, or rebuild relations to extract connections between concepts."
+                action={
+                  onRebuildRelations
+                    ? { label: 'Rebuild relations', onClick: onRebuildRelations }
+                    : undefined
+                }
+              />
+            )
         : resolveBoardNote(isLoading, isError, overlay, viewEmpty, boardEmpty, onRetry);
     return (
       <BoardVariantView
@@ -1276,7 +1280,6 @@ function BoardHeaderPortal({
 
 function BoardStatusOverlays({
   boardNote,
-  boardActivity,
   dragOver,
   pasted,
   dropNote,
@@ -1284,7 +1287,6 @@ function BoardStatusOverlays({
   dropStatus,
 }: Readonly<{
   boardNote: ReactNode;
-  boardActivity?: ReactNode;
   dragOver: boolean;
   pasted: boolean;
   dropNote: string | null;
@@ -1294,9 +1296,6 @@ function BoardStatusOverlays({
   return (
     <>
       {boardNote && <div className="absolute inset-0 grid place-items-center p-10 text-center">{boardNote}</div>}
-      {!boardNote && boardActivity && (
-        <div className="pointer-events-none absolute inset-x-6 top-6 z-[3] flex justify-center">{boardActivity}</div>
-      )}
       {(dragOver || pasted) && (
         <div
           className="pointer-events-none absolute inset-2 z-10 rounded-4xl border-2 border-dashed border-[var(--ws-accent)] bg-[var(--ws-accent-wash)] opacity-80 animate-in fade-in-0 duration-200"
@@ -1402,11 +1401,15 @@ function BoardVariantView({
 
   return (
     <section aria-label="Knowledge map" className="font-ui relative h-full w-full overflow-hidden text-[var(--ws-ink)]">
-      <div ref={containerRef} className="absolute inset-0" {...dropHandlers}>
-        {scene}
+      <div ref={containerRef} className="absolute inset-0 flex flex-col" {...dropHandlers}>
+        {!boardNote && boardActivity && (
+          <div className="pointer-events-none flex shrink-0 justify-center px-1.5 pb-1 pt-1.5 empty:hidden">
+            {boardActivity}
+          </div>
+        )}
+        <div className="relative min-h-0 flex-1">{scene}</div>
         <BoardStatusOverlays
           boardNote={boardNote}
-          boardActivity={boardActivity}
           dragOver={dragOver}
           pasted={pasted}
           dropNote={dropNote}
