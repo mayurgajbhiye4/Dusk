@@ -1138,7 +1138,7 @@ def install_mock_external_sources(
 
     monkeypatch.setattr(httpx, "AsyncClient", client_factory)
 
-    async def fake_get_transcript(self, url: str) -> dict[str, Any]:
+    async def fake_get_transcript(self, url: str, *, user_id: str | None = None) -> dict[str, Any]:
         from app.tools.youtube_transcript import extract_video_id
 
         vid = extract_video_id(url)
