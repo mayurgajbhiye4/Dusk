@@ -50,6 +50,11 @@ class Settings(BaseSettings):
 
     # ── External Tools ───────────────────────────────────────────────────
     GITHUB_TOKEN: str = ""
+    # Monid API key for third-party YouTube transcript extraction (no direct YouTube hits).
+    MONID_API_KEY: str = ""
+    MONID_API_BASE_URL: str = "https://api.monid.ai"
+    MONID_YOUTUBE_PROVIDER: str = "sft"
+    MONID_YOUTUBE_ENDPOINT: str = "/free/youtube/transcript"
 
     # ── CORS ─────────────────────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
@@ -171,6 +176,11 @@ class Settings(BaseSettings):
     PIPELINE_EMBEDDING_RPM: int = 60
     PIPELINE_GRAPH_RPM: int = 60
     PIPELINE_RAG_RPM: int = 30
+
+    # YouTube transcript extraction via Monid (free tier: 50/hour, 200/day per workspace)
+    PIPELINE_YOUTUBE_USER_RPM: int = 3
+    PIPELINE_YOUTUBE_HOURLY_LIMIT: int = 45
+    PIPELINE_YOUTUBE_DAILY_LIMIT: int = 180
 
     # ── JWT ──────────────────────────────────────────────────────────────
     JWT_ALGORITHM: str = "HS256"

@@ -1,29 +1,58 @@
 """
-YouTube transcript extractor tool.
+YouTube transcript extractor tool backed by Monid's third-party API.
 
-Strategy (in priority order):
-  1. youtube-transcript-api >= 1.0.0 — fetch available transcripts, prefer manual English,
-     fall back to auto-generated, fall back to any available language.
-     Runs in a thread pool to avoid blocking the async event loop.
-  2. httpx + yt-page-data scraping — parses the ytInitialPlayerResponse JSON blob
-     embedded in the page using bracket counting (robust against ] in URLs).
-  3. Graceful degradation — returns the video title with status="unavailable".
+All requests go through Monid (https://api.monid.ai) — this module never calls
+youtube.com directly (no youtube-transcript-api, no watch-page scraping, no yt-dlp).
+Keeping the YouTubeTranscriptTool interface intact allows swapping transcript
+providers in this single file without touching the rest of the application.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import html as html_module
-import json
 import re
 from typing import Any
 
 import httpx
 
+from app.core.config import settings
+from app.core.exceptions import RateLimitError
 from app.core.logging import get_logger
+from app.core.rate_limit import enforce_youtube_rate_limit
 
 logger = get_logger(__name__)
+
+# ---------------------------------------------------------------------------
+# User-facing error messages
+# ---------------------------------------------------------------------------
+
+QUOTA_EXCEEDED_MSG = (
+    "YouTube transcript service is temporarily unavailable or the daily limit "
+    "has been reached. Please try again later."
+)
+SERVICE_UNAVAILABLE_MSG = (
+    "YouTube transcript service is temporarily unavailable. Please try again later."
+)
+USER_RATE_LIMIT_MSG = "Too many YouTube transcript requests. Please wait a minute and try again."
+NO_CAPTIONS_MSG = (
+    "No transcript or captions are available for this YouTube video "
+    "(it may be private, deleted, or have captions disabled)."
+)
+
+# Monid errorCode values that indicate exhausted quota, credits, or spend cap
+_QUOTA_ERROR_CODES = frozenset(
+    {
+        "RATE_LIMITED",
+        "FREE_LOOKUPS_USED",
+        "WALLET_INSUFFICIENT_FUNDS",
+        "MAX_COST_EXCEEDED",
+    }
+)
+
+_TERMINAL_RUN_STATUSES = frozenset({"COMPLETED", "FAILED", "BLOCKED", "STOPPED", "TIMED_OUT"})
+
+_NOEMBED_URL = "https://noembed.com/embed"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -35,16 +64,6 @@ _VIDEO_ID_PATTERNS = [
     r"embed/([0-9A-Za-z_-]{11})(?:[?#]|$)",
     r"shorts/([0-9A-Za-z_-]{11})(?:[?#]|$)",
 ]
-
-_YT_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/125.0.0.0 Safari/537.36"
-    ),
-    "Accept-Language": "en-US,en;q=0.9",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-}
 
 
 def extract_video_id(url: str) -> str | None:
@@ -59,7 +78,8 @@ def extract_video_id(url: str) -> str | None:
 
 
 def _clean_text(text: str) -> str:
-    """Strip HTML tags and normalise whitespace."""
+    """Strip HTML tags, unescape entities, and normalise whitespace."""
+    text = html_module.unescape(text)
     text = re.sub(r"<[^>]+>", " ", text)
     return " ".join(text.split())
 
@@ -69,668 +89,330 @@ def _segments_to_text(segments: list) -> str:
     parts: list[str] = []
     for seg in segments:
         raw = seg.get("text", "") if isinstance(seg, dict) else getattr(seg, "text", "")
-        cleaned = _clean_text(raw)
+        cleaned = _clean_text(str(raw))
         if cleaned:
             parts.append(cleaned)
     return " ".join(parts)
 
 
-def _skip_json_string(text: str, start: int) -> int:
-    """Given `start` at an opening `"`, return the index of its closing `"` (or end of text)."""
-    i = start + 1
-    length = len(text)
-    while i < length:
-        ch = text[i]
-        if ch == "\\":
-            i += 2
-            continue
-        if ch == '"':
-            return i
-        i += 1
-    return length
-
-
-def _find_matching_bracket(text: str, start: int) -> int | None:
-    """Return the index of the `]` matching the `[` at `start`, skipping string contents."""
-    depth = 0
-    i = start
-    length = len(text)
-    while i < length:
-        ch = text[i]
-        if ch == '"':
-            i = _skip_json_string(text, i) + 1
-            continue
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return None
-
-
-def _extract_json_array(html: str, key: str) -> list | None:
-    """
-    Robust JSON array extractor using bracket counting.
-
-    Finds `"<key>": [` and counts brackets until the matching `]` is found.
-    This correctly handles `]` characters embedded inside baseUrl strings.
-    """
-    pattern = rf'"{re.escape(key)}"\s*:\s*\['
-    m = re.search(pattern, html)
-    if not m:
-        return None
-
-    start = m.end() - 1  # position of the opening `[`
-    end = _find_matching_bracket(html, start)
-    if end is None:
-        return None
-
-    # Unescape HTML entities that YouTube embeds (&amp; etc.)
-    raw = html_module.unescape(html[start : end + 1])
-    try:
-        return list(json.loads(raw))
-    except (json.JSONDecodeError, TypeError) as e:
-        logger.warning(
-            "captionTracks JSON parse failed",
-            error=str(e),
-            snippet=raw[:200],
-        )
-        return None
-
-
-def _set_fmt(url: str, fmt: str) -> str:
-    """
-    Replace or append the `fmt` query parameter in a YouTube timedtext URL.
-
-    YouTube's baseUrl may already contain fmt=srv3 or similar; we replace it
-    to force the format we want (json3 is the most reliable for auto-captions).
-    """
-    if re.search(r"[?&]fmt=", url):
-        return re.sub(r"([?&]fmt=)[^&]*", rf"\g<1>{fmt}", url)
-    sep = "&" if "?" in url else "?"
-    return f"{url}{sep}fmt={fmt}"
-
-
-def _parse_timedtext_json3(text: str) -> str:
-    """
-    Parse YouTube's json3 timedtext format into a single plain-text string.
-
-    json3 structure:
-      { "events": [ { "segs": [ { "utf8": "caption text" } ] }, ... ] }
-    """
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return ""
-
-    parts: list[str] = []
-    for event in data.get("events", []):
-        for seg in event.get("segs", []):
-            raw = seg.get("utf8", "")
-            # Skip bare newlines that YouTube uses as line-continuation markers
-            cleaned = raw.replace("\n", " ").strip()
-            if cleaned:
-                parts.append(cleaned)
-    return " ".join(parts)
+def _unavailable_response(
+    *,
+    video_id: str,
+    url: str,
+    title: str,
+    error: str,
+) -> dict[str, Any]:
+    return {
+        "video_id": video_id,
+        "url": url,
+        "title": title,
+        "text": (
+            f"YouTube video: {title}. "
+            f"Transcript could not be extracted automatically. "
+            f"Video ID: {video_id}. URL: {url}"
+        ),
+        "language": "unknown",
+        "is_generated": False,
+        "segments": 0,
+        "status": "unavailable",
+        "error": error,
+    }
 
 
 # ---------------------------------------------------------------------------
-# Strategy 1: youtube-transcript-api 1.x  (sync → thread)
+# Monid API Client
 # ---------------------------------------------------------------------------
 
 
-def _library_fetch_sync(video_id: str) -> dict[str, Any] | None:
+def _monid_headers(api_key: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+
+def _build_monid_run_payload(
+    *,
+    provider: str,
+    endpoint: str,
+    video_id: str,
+) -> dict[str, Any]:
     """
-    Synchronous inner function — called via asyncio.to_thread so it doesn't
-    block the event loop.
-
-    Tries two sub-strategies:
-      0. get_transcript() directly — fastest, no listing overhead
-      1. list_transcripts() + pick best — handles non-English videos
+    Build the POST /v1/run payload matching Monid's `sft /free/youtube/transcript` schema:
+      input.body = {"video": "<11-char video id or YouTube URL>"}
     """
-    try:
-        import youtube_transcript_api._errors as yt_errs  # type: ignore
-        from youtube_transcript_api import YouTubeTranscriptApi  # type: ignore
+    return {
+        "provider": provider,
+        "endpoint": endpoint,
+        "input": {
+            "body": {
+                "video": video_id,
+            }
+        },
+    }
 
-        could_not_retrieve_transcript = getattr(yt_errs, "CouldNotRetrieveTranscript", Exception)
-        no_transcript_found = getattr(yt_errs, "NoTranscriptFound", Exception)
-        transcripts_disabled = getattr(yt_errs, "TranscriptsDisabled", Exception)
-        video_unavailable = getattr(yt_errs, "VideoUnavailable", Exception)
-        youtube_request_failed = getattr(yt_errs, "YouTubeRequestFailed", Exception)
-        po_token_required = getattr(
-            yt_errs, "PoTokenRequired", type("PoTokenRequired", (Exception,), {})
-        )
-        ip_blocked = getattr(yt_errs, "IpBlocked", type("IpBlocked", (Exception,), {}))
-        request_blocked = getattr(
-            yt_errs, "RequestBlocked", type("RequestBlocked", (Exception,), {})
-        )
-        youtube_data_unparsable = getattr(
-            yt_errs, "YouTubeDataUnparsable", type("YouTubeDataUnparsable", (Exception,), {})
-        )
 
-        _hard_fail = (
-            transcripts_disabled,
-            video_unavailable,
-            could_not_retrieve_transcript,
-            ip_blocked,
-            request_blocked,
-            youtube_request_failed,
-            youtube_data_unparsable,
-        )
+def _extract_error_code(payload: Any) -> str:
+    if isinstance(payload, dict):
+        code = payload.get("errorCode") or payload.get("error_code") or ""
+        return str(code).upper()
+    return ""
 
-        ytt_api = YouTubeTranscriptApi()
-        fetch_fn = getattr(ytt_api, "fetch", None) or getattr(
-            YouTubeTranscriptApi, "get_transcript", None
-        )
-        list_fn = getattr(ytt_api, "list", None) or getattr(
-            YouTubeTranscriptApi, "list_transcripts", None
-        )
 
-        # ── Sub-strategy 0: direct fetch() / get_transcript() ───────────────
-        if fetch_fn is not None:
-            try:
-                raw = fetch_fn(video_id, languages=["en", "en-US", "en-GB", "a.en"])
-                segments = list(raw)
-                full_text = _segments_to_text(segments)
-                if full_text:
-                    lang_code = getattr(raw, "language_code", "en")
-                    is_generated = getattr(raw, "is_generated", True)
-                    logger.info(
-                        "YouTube transcript via fetch()",
-                        video_id=video_id,
-                        language=lang_code,
-                        segments=len(segments),
-                        chars=len(full_text),
-                    )
-                    return {
-                        "text": full_text,
-                        "language": lang_code,
-                        "is_generated": is_generated,
-                        "segments": len(segments),
-                        "status": "success",
-                    }
-            except no_transcript_found:
-                logger.info(
-                    "fetch(): no English transcript — trying list()",
-                    video_id=video_id,
-                )
-            except po_token_required as e:
-                # YouTube requires a browser token — library can't help, fall through
-                # to the remaining strategies.
-                logger.warning(
-                    "fetch(): PoTokenRequired — falling through to next strategy",
-                    video_id=video_id,
-                    error=str(e),
-                )
-                return None  # signal caller: skip remaining library sub-strategies
-            except _hard_fail as e:
-                logger.warning(
-                    "fetch() returned hard failure",
-                    video_id=video_id,
-                    error_type=type(e).__name__,
-                    error=str(e),
-                )
-                return None
+def _parse_monid_output(output: Any) -> dict[str, Any] | None:
+    """
+    Normalise Monid transcript output into {text, language, is_generated, segments, title}.
 
-        # ── Sub-strategy 1: list all transcripts, pick best ─────────────────
-        if list_fn is None:
+    Supports both flat text (`output.text`) and timed segment arrays
+    (`output.segments` / `output.transcript` / top-level list).
+    """
+    if isinstance(output, str):
+        cleaned = _clean_text(output)
+        if not cleaned:
             return None
+        return {
+            "text": cleaned,
+            "language": "en",
+            "is_generated": True,
+            "segments": 1,
+            "title": None,
+        }
 
-        try:
-            transcript_list = list_fn(video_id)
-        except _hard_fail as e:
-            logger.warning(
-                "list() hard failure",
-                video_id=video_id,
-                error_type=type(e).__name__,
-                error=str(e),
-            )
-            return None
-
-        transcript = None
-
-        # Priority 1: manual English
-        with contextlib.suppress(no_transcript_found):
-            transcript = transcript_list.find_manually_created_transcript(["en", "en-US", "en-GB"])
-
-        # Priority 2: auto-generated English
-        if transcript is None:
-            with contextlib.suppress(no_transcript_found):
-                transcript = transcript_list.find_generated_transcript(["en", "en-US", "en-GB"])
-
-        # Priority 3: any available language
-        if transcript is None:
-            for t in transcript_list:
-                transcript = t
-                break
-
-        if transcript is None:
-            logger.warning("No transcript in any language", video_id=video_id)
-            return None
-
-        fetched = transcript.fetch()
-        segments = list(fetched)
-        full_text = _segments_to_text(segments)
-
+    if isinstance(output, list):
+        full_text = _segments_to_text(output)
         if not full_text:
-            logger.warning(
-                "list_transcripts() returned empty text",
-                video_id=video_id,
-                language=transcript.language_code,
-                segments=len(segments),
-            )
             return None
-
-        logger.info(
-            "YouTube transcript via list_transcripts()",
-            video_id=video_id,
-            language=transcript.language_code,
-            segments=len(segments),
-            chars=len(full_text),
-        )
         return {
             "text": full_text,
-            "language": transcript.language_code,
-            "is_generated": transcript.is_generated,
-            "segments": len(segments),
-            "status": "success",
+            "language": "en",
+            "is_generated": True,
+            "segments": len(output),
+            "title": None,
         }
 
-    except ImportError:
-        logger.warning("youtube-transcript-api not installed — skipping library strategy")
-        return None
-    except Exception as e:
-        logger.warning(
-            "youtube-transcript-api unexpected error",
-            video_id=video_id,
-            error_type=type(e).__name__,
-            error=str(e),
-        )
+    if not isinstance(output, dict):
         return None
 
+    segments = output.get("segments") or output.get("transcript") or []
+    raw_text = output.get("text") or output.get("fullText") or output.get("full_text") or ""
 
-async def _fetch_via_library(video_id: str) -> dict[str, Any] | None:
-    """Async wrapper — runs the sync library call in a thread pool."""
-    return await asyncio.to_thread(_library_fetch_sync, video_id)
-
-
-# ---------------------------------------------------------------------------
-# Strategy 2: httpx — scrape the YouTube watch page for captionTracks
-# ---------------------------------------------------------------------------
-
-
-def _pick_best_track(tracks: list[dict]) -> dict | None:
-    """
-    Select the best caption track:
-      manual English > auto-generated English > any English > any
-    """
-    if not tracks:
+    if isinstance(raw_text, str) and raw_text.strip():
+        full_text = _clean_text(raw_text)
+        seg_count = len(segments) if isinstance(segments, list) and segments else 1
+    elif isinstance(segments, list) and segments:
+        full_text = _segments_to_text(segments)
+        seg_count = len(segments)
+    else:
         return None
 
-    def priority(t: dict) -> int:
-        lang = t.get("languageCode", "")
-        kind = t.get("kind", "")
-        if lang.startswith("en") and kind != "asr":
-            return 0
-        if lang.startswith("en"):
-            return 1
-        if kind != "asr":
-            return 2
-        return 3
-
-    return min(tracks, key=priority)
-
-
-async def _fetch_via_timedtext(video_id: str) -> dict[str, Any] | None:
-    """
-    Scrape the YouTube watch page, extract captionTracks using bracket counting,
-    then fetch the raw timedtext XML.
-    """
-    try:
-        async with httpx.AsyncClient(
-            headers=_YT_HEADERS, timeout=20.0, follow_redirects=True
-        ) as client:
-            resp = await client.get(f"https://www.youtube.com/watch?v={video_id}")
-
-            if resp.status_code != 200:
-                logger.warning(
-                    "YT page fetch failed",
-                    video_id=video_id,
-                    status=resp.status_code,
-                )
-                return None
-
-            page_html = resp.text
-            has_caption_key = "captionTracks" in page_html
-            logger.info(
-                "YT page fetched",
-                video_id=video_id,
-                page_bytes=len(page_html),
-                has_captionTracks_key=has_caption_key,
-            )
-
-            if not has_caption_key:
-                logger.warning(
-                    "captionTracks key not present anywhere in page HTML — "
-                    "video may have no captions, or YouTube returned a consent/bot-check page",
-                    video_id=video_id,
-                    page_snippet=page_html[:300],
-                )
-                return None
-
-            # Extract captionTracks using robust bracket-counting JSON parser
-            caption_tracks = _extract_json_array(page_html, "captionTracks")
-
-            if not caption_tracks:
-                logger.warning(
-                    "captionTracks not found in page — video may lack captions",
-                    video_id=video_id,
-                )
-                return None
-
-            logger.info(
-                "captionTracks found",
-                video_id=video_id,
-                count=len(caption_tracks),
-                languages=[t.get("languageCode") for t in caption_tracks],
-            )
-
-            chosen = _pick_best_track(caption_tracks)
-            if not chosen:
-                return None
-
-            base_url: str = chosen.get("baseUrl", "")
-            if not base_url:
-                logger.warning(
-                    "Chosen track has no baseUrl",
-                    video_id=video_id,
-                    track=chosen,
-                )
-                return None
-
-            # Unescape \uXXXX sequences safely (avoid crashing on non-ASCII)
-            base_url = re.sub(
-                r"\\u([0-9a-fA-F]{4})",
-                lambda m: chr(int(m.group(1), 16)),
-                base_url,
-            )
-
-            # ── Timedtext requests must include Referer so YouTube serves content ──
-            timedtext_headers = {
-                **_YT_HEADERS,
-                "Referer": f"https://www.youtube.com/watch?v={video_id}",
-                "Origin": "https://www.youtube.com",
-            }
-
-            # ── Try fmt=json3 first (most reliable for auto-generated captions) ──
-            json3_url = _set_fmt(base_url, "json3")
-            logger.info(
-                "Fetching timedtext json3",
-                video_id=video_id,
-                language=chosen.get("languageCode"),
-                url_prefix=json3_url[:80],
-            )
-
-            json3_resp = await client.get(json3_url, headers=timedtext_headers)
-            if json3_resp.status_code == 200 and json3_resp.text.strip():
-                full_text = _parse_timedtext_json3(json3_resp.text)
-                if full_text:
-                    lang_code = chosen.get("languageCode", "und")
-                    logger.info(
-                        "YouTube transcript via timedtext json3",
-                        video_id=video_id,
-                        language=lang_code,
-                        chars=len(full_text),
-                    )
-                    return {
-                        "text": full_text,
-                        "language": lang_code,
-                        "is_generated": chosen.get("kind") == "asr",
-                        "segments": full_text.count(" "),
-                        "status": "success_scraped",
-                    }
-
-            # ── Fallback: raw XML / srv1 ─────────────────────────────────────
-            xml_url = _set_fmt(base_url, "srv1")
-            xml_resp = await client.get(xml_url, headers=timedtext_headers)
-            if xml_resp.status_code != 200:
-                logger.warning(
-                    "Timedtext xml fetch failed",
-                    video_id=video_id,
-                    status=xml_resp.status_code,
-                )
-                return None
-
-            raw_texts = re.findall(r"<text[^>]*>(.*?)</text>", xml_resp.text, re.DOTALL)
-            cleaned = [_clean_text(html_module.unescape(t)) for t in raw_texts]
-            full_text = " ".join(p for p in cleaned if p)
-
-            if not full_text:
-                logger.warning(
-                    "Timedtext XML also yielded empty text",
-                    video_id=video_id,
-                    raw_count=len(raw_texts),
-                )
-                return None
-
-            lang_code = chosen.get("languageCode", "und")
-            logger.info(
-                "YouTube transcript via timedtext scrape",
-                video_id=video_id,
-                language=lang_code,
-                segments=len(raw_texts),
-                chars=len(full_text),
-            )
-            return {
-                "text": full_text,
-                "language": lang_code,
-                "is_generated": chosen.get("kind") == "asr",
-                "segments": len(raw_texts),
-                "status": "success_scraped",
-            }
-
-    except Exception as e:
-        logger.warning(
-            "Timedtext scrape strategy failed",
-            video_id=video_id,
-            error_type=type(e).__name__,
-            error=str(e),
-        )
+    if not full_text:
         return None
 
+    language = (
+        output.get("language") or output.get("languageCode") or output.get("language_code") or "en"
+    )
+    title = output.get("title") or output.get("videoTitle") or None
+    is_generated = bool(output.get("isGenerated", output.get("is_generated", True)))
 
-# ---------------------------------------------------------------------------
-# Strategy 3: yt-dlp — handles YouTube anti-bot measures natively
-# ---------------------------------------------------------------------------
-
-
-_PREFERRED_SUB_LANGS = ("en", "en-US", "en-GB", "en-orig")
-_PREFERRED_SUB_EXTS = ("json3", "vtt", "srv3", "srv1")
-
-
-def _find_preferred_format(formats: list[dict[str, Any]]) -> tuple[str, str] | None:
-    """Return (ext, url) for the highest-priority subtitle format available."""
-    for preferred_ext in _PREFERRED_SUB_EXTS:
-        for fmt in formats:
-            url = fmt.get("url")
-            if fmt.get("ext") == preferred_ext and url:
-                return preferred_ext, url
-    return None
+    return {
+        "text": full_text,
+        "language": str(language),
+        "is_generated": is_generated,
+        "segments": seg_count,
+        "title": str(title).strip() if isinstance(title, str) and title.strip() else None,
+    }
 
 
-def _pick_ytdlp_subtitle(
-    subs: dict[str, list[dict[str, Any]]],
-    is_generated: bool,
-    video_title: str | None,
+async def _poll_monid_run(
+    client: httpx.AsyncClient,
+    *,
+    base_url: str,
+    headers: dict[str, str],
+    run_id: str,
+    poll_interval: float = 2.0,
+    max_attempts: int = 15,
 ) -> dict[str, Any] | None:
-    """Pick the best subtitle entry, preferring English languages before any other language."""
-    ordered_langs = list(_PREFERRED_SUB_LANGS) + [
-        lang for lang in subs if lang not in _PREFERRED_SUB_LANGS
-    ]
-    for lang_code in ordered_langs:
-        match = _find_preferred_format(subs.get(lang_code, []))
-        if match:
-            ext, url = match
-            return {
-                "url": url,
-                "ext": ext,
-                "language": lang_code,
-                "is_generated": is_generated,
-                "title": video_title,
-            }
+    """Poll GET /v1/runs/{runId} for async Monid runs until a terminal state is reached."""
+    for _ in range(max_attempts):
+        await asyncio.sleep(poll_interval)
+        poll_resp = await client.get(f"{base_url}/v1/runs/{run_id}", headers=headers)
+        if poll_resp.status_code != 200:
+            return None
+        data = poll_resp.json()
+        if isinstance(data, dict) and data.get("status") in _TERMINAL_RUN_STATUSES:
+            return data
     return None
 
 
-def _ytdlp_get_subtitle_info_sync(video_id: str) -> dict[str, Any] | None:
+async def _fetch_via_monid(video_id: str, url: str) -> tuple[dict[str, Any] | None, str | None]:
     """
-    Use yt-dlp to extract subtitle/caption URLs without downloading the video.
-    Returns {'url': ..., 'ext': ..., 'language': ..., 'is_generated': ...} or None.
-    Runs synchronously — call via asyncio.to_thread.
+    Fetch a YouTube transcript via Monid's POST /v1/run gateway.
+
+    Returns (parsed_result, error_message). Exactly one is populated on normal outcomes.
     """
-    try:
-        import yt_dlp  # type: ignore
-
-        ydl_opts = {
-            "skip_download": True,
-            "ignore_no_formats_error": True,
-            "check_formats": False,
-            "quiet": True,
-            "no_warnings": True,
-            "extract_flat": False,
-        }
-
-        # pyrefly: ignore [bad-argument-type]
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(
-                f"https://www.youtube.com/watch?v={video_id}",
-                download=False,
-            )
-
-        if not info:
-            logger.warning("yt-dlp returned empty info", video_id=video_id)
-            return None
-
-        video_title = info.get("title")
-        manual_subs: dict = info.get("subtitles") or {}
-        auto_subs: dict = info.get("automatic_captions") or {}
-
-        result = _pick_ytdlp_subtitle(
-            manual_subs, is_generated=False, video_title=video_title
-        ) or _pick_ytdlp_subtitle(auto_subs, is_generated=True, video_title=video_title)
-
-        if result:
-            logger.info(
-                "yt-dlp found subtitle URL",
-                video_id=video_id,
-                language=result["language"],
-                ext=result["ext"],
-                is_generated=result["is_generated"],
-            )
-        else:
-            logger.warning("yt-dlp found no subtitle formats", video_id=video_id)
-
-        return result
-
-    except ImportError:
-        logger.warning("yt-dlp not installed — skipping")
-        return None
-    except Exception as e:
+    api_key = (settings.MONID_API_KEY or "").strip()
+    if not api_key:
         logger.warning(
-            "yt-dlp strategy failed",
+            "MONID_API_KEY is not configured — cannot fetch YouTube transcript",
             video_id=video_id,
-            error_type=type(e).__name__,
-            error=str(e),
         )
-        return None
+        return None, SERVICE_UNAVAILABLE_MSG
 
-
-async def _fetch_via_ytdlp(video_id: str) -> dict[str, Any] | None:
-    """Async wrapper for the yt-dlp subtitle extraction + httpx download."""
-    sub_info = await asyncio.to_thread(_ytdlp_get_subtitle_info_sync, video_id)
-    if not sub_info:
-        return None
+    base_url = settings.MONID_API_BASE_URL.rstrip("/")
+    provider = settings.MONID_YOUTUBE_PROVIDER
+    endpoint = settings.MONID_YOUTUBE_ENDPOINT
+    headers = _monid_headers(api_key)
 
     try:
-        async with httpx.AsyncClient(
-            headers=_YT_HEADERS, timeout=20.0, follow_redirects=True
-        ) as client:
-            resp = await client.get(sub_info["url"])
-            if resp.status_code != 200 or not resp.text.strip():
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            payload = _build_monid_run_payload(
+                provider=provider,
+                endpoint=endpoint,
+                video_id=video_id,
+            )
+
+            resp = await client.post(f"{base_url}/v1/run", headers=headers, json=payload)
+
+            try:
+                body: Any = resp.json()
+            except ValueError:
+                body = {}
+
+            error_code = _extract_error_code(body)
+
+            # 1. Quota / credit / rate-limit errors from Monid
+            if resp.status_code in (402, 429) or error_code in _QUOTA_ERROR_CODES:
                 logger.warning(
-                    "yt-dlp subtitle URL fetch failed",
+                    "Monid quota or rate limit reached",
                     video_id=video_id,
-                    status=resp.status_code,
+                    status_code=resp.status_code,
+                    error_code=error_code,
                 )
-                return None
+                return None, QUOTA_EXCEEDED_MSG
 
-            ext = sub_info["ext"]
-            if ext == "json3":
-                full_text = _parse_timedtext_json3(resp.text)
-            elif ext in ("vtt",):
-                # Strip VTT header and timestamp lines
-                lines = [
-                    ln.strip()
-                    for ln in resp.text.splitlines()
-                    if ln.strip()
-                    and not ln.startswith("WEBVTT")
-                    and not re.match(r"^\d{2}:\d{2}", ln)
-                    and not re.match(r"^NOTE", ln)
-                    and ln.strip() != ""
-                ]
-                full_text = " ".join(lines)
-            else:
-                # srv1 / srv3 XML
-                raw_texts = re.findall(r"<text[^>]*>(.*?)</text>", resp.text, re.DOTALL)
-                full_text = " ".join(
-                    _clean_text(html_module.unescape(t)) for t in raw_texts if t.strip()
+            # 2. Auth / service downtime / upstream gateway errors
+            if resp.status_code in (401, 403, 408, 500, 502, 503, 504):
+                logger.warning(
+                    "Monid service returned error status",
+                    video_id=video_id,
+                    status_code=resp.status_code,
+                    error_code=error_code,
                 )
+                return None, SERVICE_UNAVAILABLE_MSG
 
-            if not full_text:
-                return None
+            # 3. Missing captions / private or deleted video (Monid mirrors provider 404)
+            if resp.status_code == 404:
+                logger.info(
+                    "Monid reported no captions or unavailable video (404)",
+                    video_id=video_id,
+                )
+                return None, NO_CAPTIONS_MSG
+
+            # 4. Async run (202 Accepted) — poll until completion
+            run_data: dict[str, Any] | None = body if isinstance(body, dict) else None
+            if resp.status_code == 202 and run_data and run_data.get("runId"):
+                run_data = await _poll_monid_run(
+                    client,
+                    base_url=base_url,
+                    headers=headers,
+                    run_id=str(run_data["runId"]),
+                )
+                if not run_data:
+                    logger.warning("Monid async run timed out", video_id=video_id)
+                    return None, SERVICE_UNAVAILABLE_MSG
+            elif resp.status_code >= 400:
+                logger.warning(
+                    "Monid returned unexpected HTTP error",
+                    video_id=video_id,
+                    status_code=resp.status_code,
+                    error_code=error_code,
+                    message=body.get("message") if isinstance(body, dict) else None,
+                )
+                return None, SERVICE_UNAVAILABLE_MSG
+
+            if not run_data:
+                return None, SERVICE_UNAVAILABLE_MSG
+
+            run_status = str(run_data.get("status", "")).upper()
+            if run_status == "BLOCKED":
+                logger.warning(
+                    "Monid run blocked by workspace budget/spend cap",
+                    video_id=video_id,
+                    reason=run_data.get("reason"),
+                )
+                return None, QUOTA_EXCEEDED_MSG
+
+            if run_status in ("FAILED", "STOPPED", "TIMED_OUT"):
+                logger.warning(
+                    "Monid run did not complete",
+                    video_id=video_id,
+                    run_status=run_status,
+                )
+                return None, SERVICE_UNAVAILABLE_MSG
+
+            provider_status = int((run_data.get("providerResponse") or {}).get("httpStatus", 200))
+            if provider_status == 404:
+                return None, NO_CAPTIONS_MSG
+            if provider_status in (402, 429):
+                return None, QUOTA_EXCEEDED_MSG
+            if provider_status >= 400:
+                logger.warning(
+                    "Monid upstream provider error",
+                    video_id=video_id,
+                    provider_status=provider_status,
+                )
+                return None, SERVICE_UNAVAILABLE_MSG
+
+            parsed = _parse_monid_output(run_data.get("output"))
+            if not parsed:
+                logger.info("Monid returned empty transcript output", video_id=video_id)
+                return None, NO_CAPTIONS_MSG
 
             logger.info(
-                "YouTube transcript via yt-dlp",
+                "YouTube transcript fetched via Monid",
                 video_id=video_id,
-                language=sub_info["language"],
-                chars=len(full_text),
+                language=parsed["language"],
+                segments=parsed["segments"],
+                chars=len(parsed["text"]),
             )
-            return {
-                "text": full_text,
-                "language": sub_info["language"],
-                "is_generated": sub_info["is_generated"],
-                "title": sub_info.get("title"),
-                "segments": full_text.count(" "),
-                "status": "success_ytdlp",
-            }
-    except Exception as e:
+            return {**parsed, "status": "success_monid"}, None
+
+    except httpx.TimeoutException as exc:
+        logger.warning("Monid request timed out", video_id=video_id, error=str(exc))
+        return None, SERVICE_UNAVAILABLE_MSG
+    except httpx.HTTPError as exc:
+        logger.warning("Monid network error", video_id=video_id, error=str(exc))
+        return None, SERVICE_UNAVAILABLE_MSG
+    except Exception as exc:
         logger.warning(
-            "yt-dlp subtitle download failed",
+            "Unexpected error calling Monid YouTube transcript API",
             video_id=video_id,
-            error_type=type(e).__name__,
-            error=str(e),
+            error_type=type(exc).__name__,
+            error=str(exc),
         )
-        return None
+        return None, SERVICE_UNAVAILABLE_MSG
 
 
-# ---------------------------------------------------------------------------
-
-
-async def _get_video_title(video_id: str) -> str:
+async def _fetch_title_via_noembed(video_id: str) -> str | None:
+    """
+    Fetch the video title via noembed.com (third-party oEmbed proxy).
+    Never hits youtube.com directly and consumes zero Monid quota.
+    """
     try:
-        async with httpx.AsyncClient(
-            headers=_YT_HEADERS, timeout=10.0, follow_redirects=True
-        ) as client:
-            resp = await client.get(f"https://www.youtube.com/watch?v={video_id}")
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                _NOEMBED_URL,
+                params={"url": f"https://www.youtube.com/watch?v={video_id}"},
+            )
             if resp.status_code == 200:
-                m = re.search(r"<title>([^<]+)</title>", resp.text)
-                if m:
-                    title = html_module.unescape(m.group(1)).replace(" - YouTube", "").strip()
-                    return title or f"YouTube Video ({video_id})"
-    except Exception as e:
-        logger.debug("Couldn't fetch YouTube title", video_id=video_id, error=str(e))
-    return f"YouTube Video ({video_id})"
+                data = resp.json()
+                title = data.get("title") if isinstance(data, dict) else None
+                if isinstance(title, str) and title.strip():
+                    return html_module.unescape(title).strip()
+    except Exception as exc:
+        logger.debug("noembed title lookup failed", video_id=video_id, error=str(exc))
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -746,12 +428,17 @@ class YouTubeTranscriptTool:
     def extract_video_id(url: str) -> str | None:
         return extract_video_id(url)
 
-    async def get_transcript(self, url: str) -> dict[str, Any]:
+    async def get_transcript(
+        self,
+        url: str,
+        *,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
         """
-        Extract transcript for a YouTube video using a multi-strategy approach.
+        Extract transcript for a YouTube video via Monid's third-party API.
 
         Returns a dict with:
-            video_id, url, title, text, language, is_generated, segments, status
+            video_id, url, title, text, language, is_generated, segments, status[, error]
         """
         video_id = extract_video_id(url)
         if not video_id:
@@ -762,65 +449,62 @@ class YouTubeTranscriptTool:
                 "status": "error",
             }
 
-        logger.info("Extracting YouTube transcript", video_id=video_id, url=url)
+        fallback_title = f"YouTube Video ({video_id})"
 
-        # Fetch title and library transcript concurrently
-        title_task = asyncio.create_task(_get_video_title(video_id))
-        library_task = asyncio.create_task(_fetch_via_library(video_id))
-
-        result = await library_task
-
-        if result and result.get("text"):
-            logger.info("Library strategy succeeded", video_id=video_id)
-        else:
-            logger.info(
-                "Library strategy failed — trying timedtext scrape",
+        # Enforce app-side per-user and global YouTube rate limits before calling Monid
+        try:
+            enforce_youtube_rate_limit(user_id=user_id)
+        except RateLimitError as exc:
+            scope = (exc.details or {}).get("scope", "")
+            msg = USER_RATE_LIMIT_MSG if scope == "pipeline:youtube:user" else QUOTA_EXCEEDED_MSG
+            logger.warning(
+                "YouTube transcript blocked by app rate limit",
                 video_id=video_id,
+                scope=scope,
             )
-            result = await _fetch_via_timedtext(video_id)
-
-        if not (result and result.get("text")):
-            logger.info(
-                "Timedtext scrape failed — trying yt-dlp",
+            return _unavailable_response(
                 video_id=video_id,
+                url=url,
+                title=fallback_title,
+                error=msg,
             )
-            result = await _fetch_via_ytdlp(video_id)
 
-        title = (result and result.get("title")) or await title_task
+        logger.info("Extracting YouTube transcript via Monid", video_id=video_id, url=url)
+
+        (result, error_msg), noembed_title = await asyncio.gather(
+            _fetch_via_monid(video_id, url),
+            _fetch_title_via_noembed(video_id),
+        )
+        resolved_title = (
+            (result.get("title") if result else None) or noembed_title or fallback_title
+        )
 
         if result and result.get("text"):
             return {
                 "video_id": video_id,
                 "url": url,
-                "title": title,
+                "title": resolved_title,
                 "text": result["text"],
                 "language": result.get("language", "en"),
                 "is_generated": result.get("is_generated", True),
                 "segments": result.get("segments", 0),
-                "status": result.get("status", "success"),
+                "status": result.get("status", "success_monid"),
             }
 
-        # All strategies failed
-        logger.error(
-            "All YouTube transcript strategies failed",
+        logger.warning(
+            "YouTube transcript extraction via Monid failed",
             video_id=video_id,
             url=url,
+            error=error_msg,
         )
-        return {
-            "video_id": video_id,
-            "url": url,
-            "title": title,
-            "text": (
-                f"YouTube video: {title}. "
-                f"Transcript could not be extracted automatically. "
-                f"Video ID: {video_id}. URL: {url}"
-            ),
-            "language": "unknown",
-            "is_generated": False,
-            "segments": 0,
-            "status": "unavailable",
-        }
+        return _unavailable_response(
+            video_id=video_id,
+            url=url,
+            title=resolved_title,
+            error=error_msg or SERVICE_UNAVAILABLE_MSG,
+        )
 
     async def execute(self, **kwargs: Any) -> dict[str, Any]:
         url = kwargs.get("url", "")
-        return await self.get_transcript(url=url)
+        user_id = kwargs.get("user_id")
+        return await self.get_transcript(url=url, user_id=user_id)

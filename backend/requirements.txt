@@ -49,8 +49,6 @@ beautifulsoup4==4.13.*
 trafilatura==2.0.*
 pypdf==7.*  # PDF text (BSD). Not PyMuPDF: it is AGPL, which would cover this hosted backend
 python-docx==1.1.*  # Word .docx text (MIT)
-youtube-transcript-api>=1.0.0
-yt-dlp>=2026.7.4  # CVE-2026-50019, CVE-2026-50023, CVE-2026-50574, CVE-2026-55404, GHSA-69qj-pvh9-c5wg
 
 # Utilities
 structlog==25.*
@@ -76,6 +74,6 @@ pillow>=13.0.0  # via ragas: CVE-2026-112398, CVE-2026-128066, CVE-2026-128067
 pyasn1>=0.6.5,<0.7  # via pyasn1-modules (google-auth): CVE-2026-119194..119197
 setuptools>=84.1.0  # via torch: GHSA-xmj3-9gf7-h52w
 soupsieve>=4.0.0  # via beautifulsoup4: CVE-2026-126190..126193
-urllib3>=2.8.0,<3  # via requests/trafilatura/yt-dlp: CVE-2026-97687, CVE-2026-97688, CVE-2026-97689
+urllib3>=2.8.0,<3  # via requests/trafilatura: CVE-2026-97687, CVE-2026-97688, CVE-2026-97689
 # Note: ragas 0.4.4 unconditionally requires diskcache>=5.6.3 (CVE-2025-69872, no upstream fix).
 # Mitigated by non-use: DiskCacheBackend is never instantiated in app/evaluation (cache=None).

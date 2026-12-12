@@ -182,12 +182,12 @@ YOUTUBE_EXTRACTION_ERROR = "Could not extract transcript from this YouTube video
 
 
 async def _try_extract_youtube(
-    url: str, fallback_title: str | None
+    url: str, fallback_title: str | None, *, user_id: str | None = None
 ) -> tuple[str, str | None, str | None]:
     try:
         from app.tools.youtube_transcript import YouTubeTranscriptTool
 
-        yt_res = await YouTubeTranscriptTool().get_transcript(url)
+        yt_res = await YouTubeTranscriptTool().get_transcript(url, user_id=user_id)
         text = (yt_res.get("text") or "").strip()
         title = yt_res.get("title") or fallback_title
         status = yt_res.get("status", "")
@@ -235,7 +235,7 @@ async def _extract_from_url(source: Source) -> tuple[str, str | None, str | None
     try:
         if _YOUTUBE_DOMAIN in url_lower or _YOUTUBE_SHORT_DOMAIN in url_lower:
             # YouTube pages don't contain transcripts in raw HTML; don't fall back to scraping page chrome.
-            return await _try_extract_youtube(url, title)
+            return await _try_extract_youtube(url, title, user_id=str(source.user_id))
         if _is_github_repo_url(url):
             # Don't index the failure sentence, and don't scrape the GitHub HTML shell as a web page.
             return await _try_extract_github(url, title)

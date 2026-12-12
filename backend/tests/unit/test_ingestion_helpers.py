@@ -19,12 +19,8 @@ from app.services.session_service import is_default_session_title
 from app.services.source_service import _infer_type
 from app.tools.youtube_transcript import (
     _clean_text,
-    _extract_json_array,
-    _find_matching_bracket,
-    _parse_timedtext_json3,
-    _pick_best_track,
+    _parse_monid_output,
     _segments_to_text,
-    _set_fmt,
     extract_video_id,
 )
 
@@ -102,34 +98,13 @@ def test_transcript_text_cleaning_and_segments():
     assert _segments_to_text(segments) == "Hello world"
 
 
-def test_bracket_matching_ignores_brackets_inside_strings():
-    html = 'x "captionTracks":[{"baseUrl":"a]b","languageCode":"en"}] tail'
-    tracks = _extract_json_array(html, "captionTracks")
-    assert tracks == [{"baseUrl": "a]b", "languageCode": "en"}]
-    assert _find_matching_bracket("[[1]", 0) is None
-    assert _extract_json_array("nothing here", "captionTracks") is None
-
-
-def test_best_caption_track_prefers_manual_english():
-    tracks = [
-        {"languageCode": "de", "kind": ""},
-        {"languageCode": "en", "kind": "asr"},
-        {"languageCode": "en", "kind": ""},
-    ]
-    assert _pick_best_track(tracks) == tracks[2]
-    assert _pick_best_track([]) is None
-
-
-def test_set_fmt_replaces_or_appends_query_param():
-    assert _set_fmt("https://t/x?a=1&fmt=srv3", "json3") == "https://t/x?a=1&fmt=json3"
-    assert _set_fmt("https://t/x?a=1", "json3") == "https://t/x?a=1&fmt=json3"
-    assert _set_fmt("https://t/x", "json3") == "https://t/x?fmt=json3"
-
-
-def test_json3_timedtext_is_flattened():
-    payload = '{"events":[{"segs":[{"utf8":"Hi"},{"utf8":"\\n"}]},{"segs":[{"utf8":"there"}]}]}'
-    assert _parse_timedtext_json3(payload) == "Hi there"
-    assert _parse_timedtext_json3("not json") == ""
+def test_monid_transcript_output_parsing():
+    parsed = _parse_monid_output(
+        {"text": "Hi there", "language": "en", "segments": [{"text": "Hi"}]}
+    )
+    assert parsed is not None
+    assert parsed["text"] == "Hi there"
+    assert _parse_monid_output({}) is None
 
 
 # ── Web fetch ───────────────────────────────────────────────────────────────
