@@ -62,13 +62,21 @@ function controllableStream(signal?: AbortSignal | null) {
   };
 }
 
-function setup(initialSessionId: string | null, onSessionCreated?: () => void) {
+function setup(initialSessionId: string | null, onSessionCreated?: () => void, initialPreserve?: boolean) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
-  return renderHook(({ sessionId }: { sessionId: string | null }) => useResearchChat({ sessionId, onSessionCreated }), {
-    wrapper,
-    initialProps: { sessionId: initialSessionId },
-  });
+  const initialProps: { sessionId: string | null; preserveStreamOnNull?: boolean } = {
+    sessionId: initialSessionId,
+    preserveStreamOnNull: initialPreserve,
+  };
+  return renderHook(
+    ({ sessionId, preserveStreamOnNull }: { sessionId: string | null; preserveStreamOnNull?: boolean }) =>
+      useResearchChat({ sessionId, preserveStreamOnNull, onSessionCreated }),
+    {
+      wrapper,
+      initialProps,
+    }
+  );
 }
 
 async function startTurn(result: ReturnType<typeof setup>['result'], text = 'Question?') {
@@ -230,5 +238,30 @@ describe('useResearchChat turn lifecycle', () => {
     act(() => result.current.retryHistory());
     await waitFor(() => expect(result.current.isHistoryError).toBe(false));
     await waitFor(() => expect(lastContents(result.current.messages)).toEqual(['Earlier question']));
+  });
+
+  it('preserves an in-flight stream while browsing the homescreen, and aborts it on /new', async () => {
+    getMessages.mockResolvedValue([]);
+    const { result, rerender } = setup('a');
+    await waitFor(() => expect(getMessages).toHaveBeenCalledWith('a'));
+    const stream = await startTurn(result);
+    act(() => stream.event({ delta: 'Streaming...' }));
+    await waitFor(() => expect(result.current.status).toBe('streaming'));
+    expect(result.current.activeTurnSessionId).toBe('a');
+
+    // Navigating to `/` (homescreen): sessionId becomes null, preserveStreamOnNull is true -> keep streaming
+    rerender({ sessionId: null, preserveStreamOnNull: true });
+    act(() => stream.event({ delta: ' still going' }));
+    await waitFor(() => expect(result.current.messages.at(-1)?.content).toBe('Streaming... still going'));
+    expect(result.current.status).toBe('streaming');
+    expect(result.current.activeTurnSessionId).toBe('a');
+    const init = vi.mocked(fetch).mock.calls[0]?.[1];
+    expect(init?.signal?.aborted).toBe(false);
+
+    // Navigating to `/new`: sessionId is null, preserveStreamOnNull is false -> abort & reset
+    rerender({ sessionId: null, preserveStreamOnNull: false });
+    await waitFor(() => expect(result.current.status).toBe('idle'));
+    expect(result.current.activeTurnSessionId).toBeNull();
+    expect(init?.signal?.aborted).toBe(true);
   });
 });

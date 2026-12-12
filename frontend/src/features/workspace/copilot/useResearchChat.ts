@@ -12,6 +12,8 @@ export type { CopilotStatus };
 
 interface UseResearchChatOptions {
   sessionId: string | null;
+  /** Keep an in-flight stream alive when `sessionId` temporarily becomes `null` (e.g. while browsing the homescreen). */
+  preserveStreamOnNull?: boolean;
   /** Called when the first message of a fresh conversation creates its session. */
   onSessionCreated?: (session: Session) => void;
 }
@@ -186,7 +188,7 @@ async function consumeSseStream(
  * Streaming research chat for one session. Extracted from LandingChatWindow so the copilot drawer
  * can stay mounted (and keep streaming) while it is collapsed.
  */
-export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChatOptions) {
+export function useResearchChat({ sessionId, preserveStreamOnNull = false, onSessionCreated }: UseResearchChatOptions) {
   const queryClient = useQueryClient();
   const { isScopeRateLimited, getScopeSecondsLeft } = useRateLimit();
   const isRateLimited = isScopeRateLimited('chat:stream');
@@ -214,14 +216,16 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
   });
 
   // Opening a different conversation ends the reply in progress. The session id also changes mid-stream when
-  // the first message creates the session, but then it changes to the turn's own session and the reply carries on.
+  // the first message creates the session, or temporarily becomes null while browsing the homescreen (`/`),
+  // in which case the reply carries on in the background.
   useEffect(() => {
     const running = runningRef.current;
     if (!running || running.sessionId === sessionId) return;
+    if (preserveStreamOnNull && sessionId === null) return;
     running.controller.abort();
     runningRef.current = null;
     dispatch({ type: 'abandoned', turnId: running.id });
-  }, [sessionId]);
+  }, [preserveStreamOnNull, sessionId]);
 
   // The reducer ignores this while a reply is in progress, so a sync can't clobber it
   useEffect(() => {
@@ -323,6 +327,8 @@ export function useResearchChat({ sessionId, onSessionCreated }: UseResearchChat
     messages,
     status: turn.phase as CopilotStatus,
     step: turn.step,
+    /** Session id of the reply currently in flight, if any (stays set even while browsing the homescreen). */
+    activeTurnSessionId: turn.phase === 'idle' ? null : turn.sessionId,
     // Searches, evidence checks and retries of the reply in progress
     activity: turn.phase === 'idle' ? NO_ACTIVITY : turn.activity,
     isLoadingHistory: Boolean(sessionId) && (isLoadingHistory || (historyFailed && isFetchingHistory && history === undefined)),

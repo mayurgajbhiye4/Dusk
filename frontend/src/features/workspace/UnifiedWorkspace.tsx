@@ -73,7 +73,9 @@ type SessionRef = { id: string; title: string };
 
 interface UnifiedWorkspaceProps {
   sessionId: string | null;
+  isHome: boolean;
   onOpenSession: (session: SessionRef) => void;
+  onOpenBrowser: () => void;
   onNewConversation: () => void;
   onSessionDeleted: (sessionId: string) => void;
 }
@@ -769,7 +771,9 @@ function useWorkspaceShortcuts(opts: WorkspaceShortcutOptions) {
  */
 export default function UnifiedWorkspace({
   sessionId,
+  isHome,
   onOpenSession,
+  onOpenBrowser,
   onNewConversation,
   onSessionDeleted,
 }: Readonly<UnifiedWorkspaceProps>) {
@@ -784,15 +788,8 @@ export default function UnifiedWorkspace({
   const [inspectorSlot, setInspectorSlot] = useState<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState<ComposerDraft | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileWorkspaceTab>('chat');
-  // Landing on `/` opens the full-canvas Sessions Browser; navigating to `/sessions/:id` opens the 3-panel workspace
-  const [browserOpen, setBrowserOpen] = useState<boolean>(() => sessionId === null);
-  const prevSessionIdRef = useRef<string | null>(sessionId);
-  useEffect(() => {
-    if (sessionId && sessionId !== prevSessionIdRef.current) {
-      setBrowserOpen(false);
-    }
-    prevSessionIdRef.current = sessionId;
-  }, [sessionId]);
+  // Driven by the route: `/` shows the Sessions Browser; `/new` and `/sessions/:id` show the 3-panel workspace
+  const browserOpen = isHome;
 
   // ── Data ──
   // Only fetch the sessions list when the Sessions Browser is open, and only fetch the knowledge graph
@@ -806,7 +803,11 @@ export default function UnifiedWorkspace({
   const ingest = useSourceIngest(sessionId, ensureSession);
   const addSource = useAddSource(ingest.ingest);
   const { libraryAdd, addFromLibrary } = useLibraryAdd(sessionId, ensureSession);
-  const chat = useResearchChat({ sessionId, onSessionCreated: (s: Session) => onOpenSession(s) });
+  const chat = useResearchChat({
+    sessionId,
+    preserveStreamOnNull: browserOpen,
+    onSessionCreated: (s: Session) => onOpenSession(s),
+  });
 
   const activeTabTitle = resolveActiveTabTitle(sessionId, chat.session?.title, sessionsList.sessions);
   const { tabs, closeTab, sessionDeleted } = useOpenSessionTabs({
@@ -872,14 +873,12 @@ export default function UnifiedWorkspace({
   // Picking a session closes any open library overlay and opens the session workspace
   const openSession = (s: SessionRef) => {
     windows.closeLibrary();
-    setBrowserOpen(false);
     if (s.id !== sessionId) selection.clearSelection();
     onOpenSession(s);
   };
 
   const newConversation = () => {
     windows.closeLibrary();
-    setBrowserOpen(false);
     selection.clearSelection();
     onNewConversation();
     windows.focusCopilot();
@@ -887,39 +886,31 @@ export default function UnifiedWorkspace({
 
   const openBrowser = useCallback(() => {
     windows.closeLibrary();
-    setBrowserOpen(true);
-  }, [windows]);
+    onOpenBrowser();
+  }, [onOpenBrowser, windows]);
 
   // Quick-start from the Sessions Browser's centered pill bar: URLs ingest directly; questions open & ask
   const quickStartFromBrowser = (raw: string) => {
     const text = raw.trim();
     if (!text) return;
     windows.closeLibrary();
-    setBrowserOpen(false);
+    selection.clearSelection();
+    onNewConversation();
     if (/^https?:\/\/\S+$/i.test(text)) {
-      if (sessionId !== null) {
-        selection.clearSelection();
-        onNewConversation();
-      }
       ingest.ingest('web', text, undefined, { forceNewSession: true });
       return;
     }
-    if (sessionId === null) {
+    if (chat.status === 'idle') {
       void chat.send(text);
     } else {
-      selection.clearSelection();
-      onNewConversation();
       setDraft({ text, nonce: Date.now() });
       windows.focusCopilot();
     }
   };
 
   const dropOnBrowser = (data: DataTransfer) => {
-    setBrowserOpen(false);
-    if (sessionId !== null) {
-      selection.clearSelection();
-      onNewConversation();
-    }
+    selection.clearSelection();
+    onNewConversation();
     return addSource.dropSources(data, { forceNewSession: true });
   };
 
@@ -943,7 +934,9 @@ export default function UnifiedWorkspace({
 
   // ── Search: each result opens where it lives ──
   const openSearchResult = (row: SearchRow) => {
-    setBrowserOpen(false);
+    if (browserOpen && row.kind !== 'session') {
+      onNewConversation();
+    }
     dispatchSearchResult(row, {
       openSession,
       selectSource: selection.selectSource,
@@ -987,6 +980,18 @@ export default function UnifiedWorkspace({
   const scene = useSceneTransition(browserOpen ? browserScene.index : workspaceScene.index);
 
   const ingestStatus = getIngestStatus(ingesting);
+  // Stop polling as soon as newly ingested sources appear in the knowledge graph
+  useEffect(() => {
+    for (const id of ingest.extractingMapIds) {
+      if ((entityCountBySource.get(id) ?? 0) > 0) {
+        ingest.markMapExtracted(id);
+      }
+    }
+  }, [entityCountBySource, ingest]);
+  const buildingMindMap = useMemo(
+    () => ingest.extractingMapIds.some((id) => (entityCountBySource.get(id) ?? 0) === 0),
+    [entityCountBySource, ingest.extractingMapIds]
+  );
   const canBackToSession = canReturnToSession(sessionId, selection.selectedSource, selection.comparedIds.size);
   const totalSources = computeTotalSources(sessionId, sessionSourceIds.size, sessionSources.sources.length);
 
@@ -1021,7 +1026,7 @@ export default function UnifiedWorkspace({
         {browserOpen ? (
           <SessionsBrowser
             list={sessionsList}
-            activeSessionId={sessionId}
+            activeSessionId={sessionId ?? chat.activeTurnSessionId}
             openTabs={tabs}
             answering={chat.status !== 'idle'}
             onOpen={openSession}
@@ -1066,7 +1071,7 @@ export default function UnifiedWorkspace({
                 onRelationFilterChange={(filter: RelationFilter) => setPickedRelation({ scopeKey, filter })}
                 onBackToSession={canBackToSession ? () => selection.selectSource(null) : undefined}
                 onRebuildRelations={() => relations.rebuild()}
-                isRebuildingRelations={relations.isRebuilding}
+                isRebuildingRelations={relations.isRebuilding || buildingMindMap}
                 rebuildError={relations.error}
                 onDropSources={dropOnMap}
                 onPasteLinks={pasteOnMap}
@@ -1075,6 +1080,7 @@ export default function UnifiedWorkspace({
                 boardEmpty={
                   <BoardEmptyState
                     mapping={ingestStatus.mapping}
+                    buildingMindMap={buildingMindMap}
                     ingestStage={ingestStatus.stage}
                     ingestCopy={ingestStatus.copy}
                     hasSources={flowRows.length > 0}
@@ -1084,12 +1090,16 @@ export default function UnifiedWorkspace({
                   />
                 }
                 boardActivity={
-                  <BoardActivityPill
-                    mapping={ingestStatus.mapping}
-                    ingestStage={ingestStatus.stage}
-                    ingestCopy={ingestStatus.copy}
-                    copilotInset={0}
-                  />
+                  ingestStatus.mapping ? (
+                    <BoardActivityPill
+                      ingestStage={ingestStatus.stage}
+                      ingestCopy={ingestStatus.copy}
+                    />
+                  ) : buildingMindMap || relations.isRebuilding ? (
+                    <MindMapLoadingPill
+                      label={relations.isRebuilding ? 'Rebuilding mind map…' : 'Building mind map…'}
+                    />
+                  ) : null
                 }
                 dockContainer={dockSlot}
                 headerContainer={headerSlot}
@@ -1178,6 +1188,7 @@ export default function UnifiedWorkspace({
 
 function BoardEmptyState({
   mapping,
+  buildingMindMap,
   ingestStage,
   ingestCopy,
   hasSources,
@@ -1186,6 +1197,7 @@ function BoardEmptyState({
   onRebuild,
 }: Readonly<{
   mapping: boolean;
+  buildingMindMap: boolean;
   ingestStage: number;
   ingestCopy: string;
   hasSources: boolean;
@@ -1193,6 +1205,26 @@ function BoardEmptyState({
   isRebuilding: boolean;
   onRebuild: () => void;
 }>) {
+  const isMindMapLoading = buildingMindMap || isRebuilding;
+
+  if (!mapping && isMindMapLoading) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex w-full min-w-0 flex-col items-center gap-3"
+        style={{ paddingRight: copilotInset }}
+      >
+        <div className="grid h-10 w-10 place-items-center rounded-full border border-[var(--ws-line)] glass">
+          <Loader2 size={18} className="animate-spin text-[var(--ws-accent)]" aria-hidden />
+        </div>
+        <p className="max-w-[26ch] text-center text-[13px] leading-relaxed text-[var(--ws-ink-soft)]">
+          {isRebuilding ? 'Rebuilding mind map…' : 'Building mind map…'}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex w-full min-w-0 flex-col items-center" style={{ paddingRight: copilotInset }}>
       {mapping ? (
@@ -1207,36 +1239,39 @@ function BoardEmptyState({
         <button
           type="button"
           onClick={onRebuild}
-          disabled={isRebuilding}
-          className="ui-press mt-3 h-8 rounded-full border border-[var(--ws-line)] glass px-3 text-[12.5px] font-medium hover:border-[var(--ws-line-strong)] disabled:cursor-wait cursor-pointer"
+          className="ui-press mt-3 h-8 rounded-full border border-[var(--ws-line)] glass px-3 text-[12.5px] font-medium hover:border-[var(--ws-line-strong)] cursor-pointer"
         >
-          {isRebuilding ? 'Rebuilding…' : 'Rebuild map'}
+          Rebuild map
         </button>
       )}
     </div>
   );
 }
 
-function BoardActivityPill({
-  mapping,
-  ingestStage,
-  ingestCopy,
-  copilotInset,
-}: Readonly<{
-  mapping: boolean;
-  ingestStage: number;
-  ingestCopy: string;
-  copilotInset: number;
-}>) {
-  // Over a map that's already drawn, the same stages ride in a pill along the board's top
-  if (!mapping) return null;
+function MindMapLoadingPill({ label }: Readonly<{ label: string }>) {
   return (
     <div
-      className="ui-in-up flex min-w-0 items-center gap-3 rounded-full border border-[var(--ws-line)] glass py-1.5 pl-2 pr-4"
-      style={{ marginRight: copilotInset }}
+      role="status"
+      aria-live="polite"
+      className="ui-in-up flex max-w-full min-w-0 items-center gap-2 rounded-full border border-[var(--ws-line)] glass py-1.5 pl-2.5 pr-3.5"
     >
-      <PipelineStrip stages={INGEST_STAGES} active={ingestStage} className="w-[150px] shrink-0" />
-      <span className="min-w-0 truncate text-[12.5px] text-[var(--ws-ink-soft)]">{ingestCopy}</span>
+      <Loader2 size={13} className="shrink-0 animate-spin text-[var(--ws-accent)]" aria-hidden />
+      <span className="min-w-0 truncate text-[12px] text-[var(--ws-ink-soft)]">{label}</span>
+    </div>
+  );
+}
+
+function BoardActivityPill({
+  ingestStage,
+  ingestCopy,
+}: Readonly<{
+  ingestStage: number;
+  ingestCopy: string;
+}>) {
+  return (
+    <div className="ui-in-up flex max-w-full min-w-0 items-center gap-2.5 rounded-full border border-[var(--ws-line)] glass py-1.5 pl-2 pr-3.5">
+      <PipelineStrip stages={INGEST_STAGES} active={ingestStage} className="w-[132px] shrink-0" />
+      <span className="min-w-0 truncate text-[12px] text-[var(--ws-ink-soft)]">{ingestCopy}</span>
     </div>
   );
 }

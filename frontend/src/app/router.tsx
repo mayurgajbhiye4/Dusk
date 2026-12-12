@@ -16,8 +16,12 @@ const router = createBrowserRouter([
         path: '/',
         element: <HomeRoute />,
       },
-      // Same element as `/`, so the research home stays mounted when the copilot's first message creates a session
-      // and moves the URL to it; a remount there would cut off the reply that is streaming in
+      // Same element as `/` and `/sessions/:sessionId`, so the workspace stays mounted when navigating between
+      // the homescreen, a blank new research workspace, and an active session (preserving in-flight streams)
+      {
+        path: '/new',
+        element: <HomeRoute />,
+      },
       {
         path: '/sessions/:sessionId',
         element: <HomeRoute />,
