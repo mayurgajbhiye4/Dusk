@@ -100,6 +100,17 @@ export function useAddSource(
     files.forEach((f) => addFile(f));
   };
 
+  const pasteLinks = useCallback(
+    (links: string[], options?: { forceNewSession?: boolean }) => {
+      if (!guard()) return;
+      links.forEach((link) => {
+        if (options) ingest('web', link, undefined, options);
+        else ingest('web', link);
+      });
+    },
+    [guard, ingest]
+  );
+
   const dropSources = useCallback(
     (data: DataTransfer, options?: { forceNewSession?: boolean }): DropResult => {
       if (!guard()) return { added: 0, skipped: 0 };
@@ -186,5 +197,5 @@ export function useAddSource(
     </>
   );
 
-  return { openLink, pickFile, dropSources, disabled, cooldownSec, element };
+  return { openLink, pickFile, dropSources, pasteLinks, disabled, cooldownSec, element };
 }

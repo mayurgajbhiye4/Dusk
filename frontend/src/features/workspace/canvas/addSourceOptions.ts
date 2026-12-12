@@ -50,6 +50,8 @@ export interface AddSourceApi {
   pickFile: () => void;
   /** Adds whatever was dragged in: links (one per line), or PDF, Word, text and Markdown files. Anything else is skipped. */
   dropSources: (data: DataTransfer, options?: { forceNewSession?: boolean }) => DropResult;
+  /** Adds one or more pasted http(s) links directly. */
+  pasteLinks?: (links: string[], options?: { forceNewSession?: boolean }) => void;
   disabled: boolean;
   cooldownSec: number;
   element: ReactNode;

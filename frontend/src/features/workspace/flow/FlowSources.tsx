@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type DragEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
-import { ChevronDown, ChevronUp, History, Layers, Library, Loader2, PanelLeftClose, PanelLeftOpen, Plus, RotateCw, SquarePen, Trash2, TriangleAlert, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, ClipboardPaste, History, Layers, Library, Loader2, PanelLeftClose, PanelLeftOpen, Plus, RotateCw, SquarePen, Trash2, TriangleAlert, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
-import { ADD_SOURCE_OPTIONS, KIND_ICON, runAddSourceOption, type AddSourceApi } from '../canvas/addSourceOptions';
+import { ADD_SOURCE_OPTIONS, KIND_ICON, linksIn, runAddSourceOption, type AddSourceApi } from '../canvas/addSourceOptions';
 import SessionsRail from '../SessionsRail';
 import { kindColor, type SourceKind } from '../sourceMeta';
 import type { SessionsList } from '../useSessionsList';
@@ -693,6 +693,50 @@ function SourcesSectionHeader({
   );
 }
 
+function getPasteShortcut(): string {
+  if (typeof navigator === 'undefined') return 'Ctrl+V';
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘V' : 'Ctrl+V';
+}
+
+function PasteSourcePill({ addSource }: Readonly<{ addSource: AddSourceApi }>) {
+  const shortcut = getPasteShortcut();
+
+  const handleClick = async () => {
+    if (addSource.disabled) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText && addSource.pasteLinks) {
+      try {
+        const text = await navigator.clipboard.readText();
+        const links = linksIn(text);
+        if (links.length > 0) {
+          addSource.pasteLinks(links);
+          return;
+        }
+      } catch {
+        // Clipboard permission denied or unavailable; fall back to the link dialog
+      }
+    }
+    addSource.openLink('web');
+  };
+
+  return (
+    <button
+      type="button"
+      disabled={addSource.disabled}
+      onClick={() => void handleClick()}
+      title={`Paste any link from anywhere (${shortcut}) — or click to paste`}
+      className="ui-press group flex w-full items-center gap-2.5 rounded-full border border-[var(--ws-accent)]/35 bg-[var(--ws-accent-wash)] px-3.5 py-2.5 text-left transition-[border-color,background-color] duration-150 hover:border-[var(--ws-accent)]/60 hover:bg-[var(--ws-accent)]/20 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+    >
+      <ClipboardPaste size={15} className="shrink-0 text-[var(--ws-accent-ink)]" aria-hidden />
+      <span className="min-w-0 flex-1 text-[12.5px] font-medium leading-snug text-[var(--ws-ink)]">
+        Paste your favorite knowledge source
+      </span>
+      <kbd className="shrink-0 rounded-full border border-[var(--ws-accent)]/30 bg-[var(--ws-canvas)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--ws-accent-ink)]">
+        {shortcut}
+      </kbd>
+    </button>
+  );
+}
+
 function EmptySourcesGrid({
   wide,
   addSource,
@@ -704,6 +748,9 @@ function EmptySourcesGrid({
 }>) {
   return (
     <ul className={cn('grid gap-2', wide ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4')}>
+      <li className="col-span-full min-w-0">
+        <PasteSourcePill addSource={addSource} />
+      </li>
       {ADD_SOURCE_OPTIONS.map((opt) => (
         <li key={opt.action} className="min-w-0">
           <button
@@ -1273,10 +1320,10 @@ function ExpandedSidebar({
           onSourceRemoved={onSourceRemoved}
         />
 
-        {/* The panel takes drops anywhere; beside the chat it's full height, so the space below says so */}
+        {/* The panel takes pastes and drops anywhere; beside the chat it's full height, so the space below says so */}
         {wide && !empty && (
           <p className="shrink-0 border-t border-[var(--ws-line)] px-3 py-2 text-center text-[11px] text-[var(--ws-ink-faint)]">
-            Drop files or links to add
+            Paste (<kbd className="font-mono text-[10.5px] text-[var(--ws-ink-soft)]">{getPasteShortcut()}</kbd>) or drop files &amp; links
           </p>
         )}
       </div>

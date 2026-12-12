@@ -184,6 +184,22 @@ describe('FlowSources', () => {
     expect(addSource.pickFile).toHaveBeenCalled();
   });
 
+  it('pastes links directly when clicking the paste pill with links on the clipboard, and falls back to the link dialog otherwise', async () => {
+    const pasteLinks = vi.fn();
+    const readText = vi.fn().mockResolvedValueOnce('https://arxiv.org/abs/1706.03762').mockResolvedValueOnce('just some text');
+    Object.defineProperty(navigator, 'clipboard', { value: { readText }, configurable: true });
+
+    const { addSource } = renderSources([], { addSource: addSourceApi({ pasteLinks }) });
+    const pill = screen.getByRole('button', { name: /Paste your favorite knowledge source/i });
+
+    fireEvent.click(pill);
+    await waitFor(() => expect(pasteLinks).toHaveBeenCalledWith(['https://arxiv.org/abs/1706.03762']));
+    expect(addSource.openLink).not.toHaveBeenCalled();
+
+    fireEvent.click(pill);
+    await waitFor(() => expect(addSource.openLink).toHaveBeenCalledWith('web'));
+  });
+
   it('renders inline History above always-visible Sources, with a full icon rail when collapsed', () => {
     const onToggleCollapse = vi.fn();
     const onExpandToHistory = vi.fn();
