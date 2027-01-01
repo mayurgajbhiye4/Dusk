@@ -1,0 +1,46 @@
+{
+  "run_at": "2026-12-28T09:36:30.241611+00:00",
+  "testset": "eval_data/testset.jsonl",
+  "questions": 26,
+  "answer_model": "gemini-3.5-flash",
+  "judge_model": "gemini-3.8-flash",
+  "pipeline_errors": 0,
+  "metrics": {
+    "answer_relevancy": {
+      "count": 26,
+      "mean": 0.8346,
+      "median": 0.8691,
+      "p10": 0.7806,
+      "min": 0.0
+    },
+    "context_precision": {
+      "count": 25,
+      "mean": 0.91,
+      "median": 1.0,
+      "p10": 0.5,
+      "min": 0.0
+    },
+    "context_recall": {
+      "count": 24,
+      "mean": 0.7314,
+      "median": 0.9375,
+      "p10": 0.3333,
+      "min": 0.0
+    },
+    "factual_correctness": {
+      "count": 24,
+      "mean": 0.4937,
+      "median": 0.5,
+      "p10": 0.18,
+      "min": 0.0
+    },
+    "faithfulness": {
+      "count": 25,
+      "mean": 0.9278,
+      "median": 1.0,
+      "p10": 0.7,
+      "min": 0.625
+    }
+  },
+  "alerts": []
+}
