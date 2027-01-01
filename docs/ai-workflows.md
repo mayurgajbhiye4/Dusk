@@ -64,8 +64,8 @@ Every research turn is graded, including a first-pass library hit (`CHAT_GRADE_F
 - **Fail-open**: if grading errors, hits `pipeline:llm`, or returns unreadable JSON, the planned search is skipped and generation proceeds.
 
 ### 3. Generate (`generate_node`)
-- **Context & numbered sources**: Non-citable `USER CONTEXT` (Neo4j user memories + retrieved `session_memories`), followed by `RETRIEVED SOURCES` numbered from 1: library sources first (grouped by document, up to 3 chunks each), then one `KNOWLEDGE GRAPH` source. The formatted source blocks are also returned as `contexts` for RAGAS evaluation.
-- **Answer format**: one synthesized paragraph (2–3 plain sentences, at most 70 words, direct answer first), then 2–4 one-line bullets (at most 16 words each) whenever there are sources to draw on (skipped only for small talk or when the paragraph says it all). Bullets carry `[n]` citations just like sentences. No headings, tables, bold/italics, emoji, or model-written bibliographies. `chat_service` enforces hard bounds (`CHAT_MAX_OUTPUT_TOKENS` on the model and `AnswerLineLimiter` at `CHAT_MAX_ANSWER_LINES` lines while streaming, auto-closing any open code fence) and appends the canonical reference list (`REFERENCES_MARKER`, name + link only).
+- **Context & numbered sources**: Non-citable `USER CONTEXT` (Neo4j user memories + retrieved `session_memories`), followed by `RETRIEVED SOURCES` numbered from 1: library sources first (grouped by document, up to `RAG_MAX_CHUNKS_PER_SOURCE` chunks each), then one `KNOWLEDGE GRAPH` source. The formatted source blocks are also returned as `contexts` for RAGAS evaluation.
+- **Answer format**: one synthesized paragraph (3–5 plain sentences, at most 120 words, direct answer first, covering every part of the question), then 3–6 one-line bullets (at most 24 words each) whenever there are sources to draw on (skipped only for small talk or when the paragraph says it all). Bullets carry `[n]` citations just like sentences. No headings, tables, bold/italics, emoji, or model-written bibliographies. `chat_service` enforces hard bounds (`CHAT_MAX_OUTPUT_TOKENS` on the model and `AnswerLineLimiter` at `CHAT_MAX_ANSWER_LINES` lines while streaming, auto-closing any open code fence) and appends the canonical reference list (`REFERENCES_MARKER`, name + link only).
 - **Prompt notes**: when no library or graph evidence is found, the prompt instructs the model to reply briefly for small talk or state plainly that the topic isn't covered in the current library; after retries, it lists every search that ran and instructs the model to name what is still missing in one bullet rather than filling gaps with uncited claims.
 - **After the answer**: in the same LLM call, the model writes `FOLLOW_UPS_MARKER` (`@@FOLLOW_UPS@@`), then `" | "`-separated lines parsed by `split_answer_extras`. `chat_service.FollowUpStreamFilter` strips the marker and everything after it from the SSE stream, even across split token deltas:
   - `REL | R2 | why it matters`: up to 3 knowledge-graph relations the answer relied on. Only IDs present under `Relations:` in the `KNOWLEDGE GRAPH` block (`graph_facts.relations_from_entities`) are kept, guaranteeing every rendered relation is a real edge in the user's graph.
@@ -116,10 +116,10 @@ The chat endpoint streams Server-Sent Events. Only the `generate` node's tokens 
 | `CHAT_GRADE_FIRST_PASS` | `True` | Grades a first-pass library hit too (one grader call per research turn); off answers it ungraded |
 | `CHAT_MAX_RETRIEVAL_RETRIES` | `2` | Searches the grader may order per message after the first |
 | `CHAT_MAX_SEARCH_QUERIES` | `3` | Queries per planned search |
-| `RAG_MIN_SIMILARITY` / `RAG_STRONG_SIMILARITY` | `0.57` / `0.66` | Similarity band requiring keyword coverage vs. standalone semantic bar (tuned for `gemini-embedding-001`) |
-| `RAG_MIN_BAND_COVERAGE` / `RAG_MIN_KEYWORD_OVERLAP` | `0.5` / `0.8` | IDF-weighted keyword coverage needed inside the band vs. enough to keep a chunk at any similarity |
+| `RAG_MIN_SIMILARITY` / `RAG_STRONG_SIMILARITY` | `0.55` / `0.64` | Similarity band requiring keyword coverage vs. standalone semantic bar (tuned for `gemini-embedding-001`) |
+| `RAG_MIN_BAND_COVERAGE` / `RAG_MIN_KEYWORD_OVERLAP` | `0.4` / `0.7` | IDF-weighted keyword coverage needed inside the band vs. enough to keep a chunk at any similarity |
 | `RAG_RERANK_ENABLED` / `RAG_RERANK_WEIGHT` | `True` / `0.65` | Enables local cross-encoder reranking (`RAG_RERANK_MODEL`) over the top `RAG_RERANK_CANDIDATES` (20) chunks and sets its blend weight |
-| `RAG_MAX_CHUNKS` / `RAG_MAX_CHUNKS_PER_SOURCE` | `8` / `3` | Library chunk caps |
+| `RAG_MAX_CHUNKS` / `RAG_MAX_CHUNKS_PER_SOURCE` | `12` / `4` | Library chunk caps |
 | `CHAT_MAX_ANSWER_LINES` / `CHAT_MAX_OUTPUT_TOKENS` | `300` / `4096` | Streaming line cap (`AnswerLineLimiter`) and LLM max output tokens |
 | `CHAT_SUGGESTION_COUNT` | `3` | Maximum follow-up research threads per answer |
 

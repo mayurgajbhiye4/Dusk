@@ -62,7 +62,7 @@ flowchart LR
 | `CHAT_GRADE_FIRST_PASS` | `True` | Grades first-pass library hits too (off answers first-pass hits ungraded) |
 | `CHAT_MAX_RETRIEVAL_RETRIES` | `2` | Maximum extra searches the grader may order per message |
 | `CHAT_MAX_SEARCH_QUERIES` | `3` | Maximum queries generated per planned search |
-| `RAG_MIN_SIMILARITY` / `RAG_STRONG_SIMILARITY` | `0.57` / `0.66` | Band requiring IDF keyword coverage vs. standalone semantic relevance threshold |
+| `RAG_MIN_SIMILARITY` / `RAG_STRONG_SIMILARITY` | `0.55` / `0.64` | Band requiring IDF keyword coverage vs. standalone semantic relevance threshold |
 
 Each evidence check is an internal LLM call counted against the per-user `PIPELINE_LLM_RPM` limit (its tokens are never streamed). If grading errors or hits the rate limit, the pipeline fails open to answer generation.
 

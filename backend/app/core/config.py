@@ -75,12 +75,12 @@ class Settings(BaseSettings):
     # how rare it is in the user's library.
     # gemini-embedding-001 puts unrelated chunks at 0.55-0.64, so similarity alone can't decide that band:
     # a payments podcast that mentions "coding" scored 0.63 for "vibe coding AI trend" questions.
-    RAG_MIN_SIMILARITY: float = 0.57
-    RAG_STRONG_SIMILARITY: float = 0.66
-    RAG_MIN_BAND_COVERAGE: float = 0.5
-    RAG_MIN_KEYWORD_OVERLAP: float = 0.8
-    RAG_MAX_CHUNKS: int = 8
-    RAG_MAX_CHUNKS_PER_SOURCE: int = 3
+    RAG_MIN_SIMILARITY: float = 0.55
+    RAG_STRONG_SIMILARITY: float = 0.64
+    RAG_MIN_BAND_COVERAGE: float = 0.4
+    RAG_MIN_KEYWORD_OVERLAP: float = 0.7
+    RAG_MAX_CHUNKS: int = 12
+    RAG_MAX_CHUNKS_PER_SOURCE: int = 4
     # Local cross-encoder reranker (sentence-transformers) applied to relevant library candidates before capping.
     # Degrades gracefully to Stage-1 hybrid ordering if disabled or if the model cannot load.
     RAG_RERANK_ENABLED: bool = True
